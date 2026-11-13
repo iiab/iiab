@@ -442,12 +442,22 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
             signal.signal(sig, handler)
     return (signals[0] if signals else None), proc.returncode, stdout
 
-def create_extract(new_fqr, extract_name, extract_paths, progress_json, download_threads):
+def create_extract(new_fqr, extract_name, progress_json, download_threads, noninteractive):
+    # Check for conflicts with existing data. We do this here to save time on the estimate.
+    check_for_conflicts(new_fqr, extract_name)
+
+    extract_paths = get_new_extract_paths(extract_name)
+    # Get a download estimate and give users a chance to back out.
+    if not noninteractive and not approve_download_size(new_fqr, extract_paths):
+        sys.exit(1)
+
+    # Now that we're ready to go, lock it.
     lock_full_regions()
+
+    # Now that we're locked, check again for conflicts with existing data.
     # Another run can have downloaded this region, or an overlapping one,
-    # while this one waited for the size confirmation
-    if not check_for_overlaps(new_fqr) or not check_for_existing_name(extract_name):
-        sys.exit("Error: a region with this name, or an overlapping region, now exists. Nothing was downloaded.")
+    # while this one waited for the size confirmation.
+    check_for_conflicts(new_fqr, extract_name, second_run=True)
 
     # Extract them all successfully before moving them.
     # Assumes it doesn't exist yet
@@ -598,44 +608,49 @@ def approve_download_size(new_fqr, extract_paths):
         f"\nleave about {display(free_b - archive_total)} free space on this partition. Continue?",
     )
 
-def check_for_existing_name(extract_name):
+def check_for_conflicts(new_fqr, extract_name, second_run=False):
+    """,
+    Assumes new_fqr and existing fqr meta.json bboxes are validated
+    """
+
+    error_prefix = ""
+    if second_run:
+        error_prefix = "A conflicting region was created while running this command\n\n"
+
+    # Look for name conflicts.
+    #
     # For simplicity, we will fail if there is a directory called `get_extract_dir(extract_name)`
     # even if it's empty. Let the user sort it out, i.e. delete it if they want.
-
     if get_extract_dir(extract_name).exists():
         # TODO - Offer to send the user into the deletion sequence
         # automatically. It's a separate non-trivial task because the deletion
         # sequence itself has yes/no logic related to unexpected files. And so
         # the deletion may not happen, which we then have to account for here.
+        # (Though, maybe we don't want to do that on the second call to this
+        # function since it would mean that something was *just* created in
+        # the middle of running this one.)
         #
         # I specifically say "looks like" because this comes up (as it should)
         # even if you have an invalid fqr, i.e. a directory without a meta.json
         # file. Such a directory would, all the same, block you from
         # downloading a new region with that name.
-        log(
-            f"It looks like you already have a Full Quality Region called \"{extract_name}\". "
-            "To delete this region, run:"
-        )
+        #
         # TODO - recommend an "update" (if they have a meta.json) in case that's
         #   what they want to do, when we implement that
-        log()
-        log(delete_command(extract_name))
-        return False
-    return True
+        sys.exit(
+            f"\n{error_prefix}"
+            f"It looks like you already have a Full Quality Region called \"{extract_name}\". "
+            f"To delete this region, run:\n\n{delete_command(extract_name)}"
+        )
 
-def check_for_overlaps(new_fqr):
-    """
-    Assumes new_box and existing boxes are validated
-    """
+    # Look for overlaps with existing regions.
     for extract_name, fqr_dir in get_all_fqr_dirs().items():
         # NOTE - If we fail to load an FQR, we don't check it for overlaps. This may of course get
         # a little tricky if it somehow gets repaired later. But we'll have to deal with it the same
         # way we deal with implementers who informally add FQRs that overlap (which is TBD).
         existing_fqr, error = get_fqr(extract_name, fqr_dir)
         if not error and existing_fqr.overlaps(new_fqr):
-            return False
-
-    return True
+            sys.exit("\n" + error_prefix + "It looks like you have a Full Quality Region that overlaps the one you are trying to create.")
 
 # Somewhat redundant with errors displayed on the front end, but it may be
 # useful for CLI debugging. It shows helpful commands etc.
@@ -766,26 +781,8 @@ def main():
             except Exception as e:
                 sys.exit(f"Error parsing extract box: {e}")
 
-            # Check arguments against existing data
-            if not check_for_overlaps(new_fqr):
-                if noninteractive:
-                    sys.exit(0)
-                else:
-                    sys.exit("error: you cannot download overlapping full quality regions")
-
-            if not check_for_existing_name(extract_name):
-                if noninteractive:
-                    sys.exit(0)
-                else:
-                    sys.exit(1)
-
-            extract_paths = get_new_extract_paths(extract_name)
-            # Get a download estimate and give users a chance to back out
-            if not noninteractive and not approve_download_size(new_fqr, extract_paths):
-                sys.exit(1)
-
             # Do the extracts
-            create_extract(new_fqr, extract_name, extract_paths, progress_json, download_threads)
+            create_extract(new_fqr, extract_name, progress_json, download_threads, noninteractive)
             debug_extracts_json()
 
 if __name__ == "__main__":
