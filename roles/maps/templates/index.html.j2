@@ -216,13 +216,89 @@
                 patchResource: async handlerResult => {
                     const style = handlerResult && handlerResult.data
                     if (style && style.sources && !style.iiabPatched) {
+                        const worldPmtilesFiles = await worldMap.pmtilesFiles
+
+                        if (worldPmtilesFiles.vector && worldPmtilesFiles.vector.maxzoom === 6) {
+                            // We've altered the tile generation script in Planetiler to include data
+                            // for named rivers and canals at z6 when generating the z6 version of our
+                            // world map. For other maps they are only included at higher zoom levels. However
+                            // actually showing them at z6 looks bad, so we're adding a higher minzoom
+                            // to all rivers and canals to bring the behavior closer to what it was.
+                            // For z11 or z14 maps, this shouldn't change anything either. Unnamed rivers
+                            // don't get included until z12 so it won't be in the z6 world map.
+                            //
+                            // This has one exception though, which is rivers added from Natural Earth
+                            // (yes, even in the "OSM" maps). Those are added to the tiles as early as
+                            // zoom level 4, which we did not change. However, we did add a marker to
+                            // indicate their importance ("subclass" = "very-important"). Here in the
+                            // front end, we use the marker to create a new layer where we don't add a
+                            // higher minzoom, so it still displays them at z4.
+
+                            // Create a very-important-specific river layer that doesn't add a minzoom. Copy the
+                            // layer that these rivers would normally show up in and filter for them specifically.
+                            const normalRiverLayer = style.layers.find(l => (
+                              l.id === "waterway_river" || // from "natural" aka "openfreemap/liberty" theme
+                              l.id === "waterway-river"    // from "political" aka "qwant/basic" theme
+                            ))
+                            style.layers.push(
+                              {
+                                ...normalRiverLayer,
+                                id: "waterway-river-very-important",
+                                filter: [
+                                  "all",
+                                  ["==", ["get", "class"], "river"],
+                                  ["==", ["get", "subclass"], "low-zoom"],
+                                ],
+                              }
+                            )
+
+                            // For all other canal or river related layers, add a minzoom of 9. The "very-important" rivers
+                            // should still be in the normal river layer, but they won't show up given a minzoom of 9.
+                            // I think normally the named rivers would show up at 9 and all canals would show up at 12, but
+                            // let's just keep it simple. Anything smaller than canals wouldn't show up in the data for osm-z6.
+
+                            style.layers.filter(l => (
+                                l['source-layer'] === "waterway" && l.id !== "waterway-river-very-important"
+                            )).forEach(l => {
+                                // If there's a > 9 minzoom, leave it there, we don't want to show things sooner than designed.
+                                // Other than "very important" rivers, we don't expect any < 9 minzooms.
+                                // So, just set it to 9 if there's nothing set.
+                                if (l.minzoom === undefined) {
+                                    l.minzoom = 9
+                                }
+                            })
+
+                            // Similarly for airports and railroads. Since we are bumping them to z6, we make sure the
+                            // front end only shows them at a higher zoom level to keep things from getting crowded.
+
+                            const politicalAirportLayer = style.layers.find(l => l.id === "landuse-aerodrome")
+                            if (politicalAirportLayer) {
+                                // Most layers have minzooms already but we add one to this specific layer.
+                                politicalAirportLayer.minzoom = 9
+                            }
+
+                            style.layers.filter(l => (
+                                l['source-layer'] === "transportation" && l.id.includes("rail")
+                            )).forEach(l => {
+                                // I think none of these layers have a minzoom set, but just in case don't overwrite one that's there.
+                                if (l.minzoom === undefined) {
+                                    l.minzoom = 8
+                                }
+                            })
+
+                            // Finally, all the new lake and river labels are overwhelming somehow when zoomed in. Just
+                            // hide all the symbols after zoom 15. There's not much to see past there on z6 file anyway.
+                            style.layers.filter(l => l.type === 'symbol').forEach(l => {
+                                l.maxzoom = 15
+                            })
+                        }
+
                         const fqrs = await downloadedFQRegions
 
                         // Grab the sources and layers as they are so we can replicate them in FQRs
                         const worldMapLayers = [...style.layers]
                         worldMapOSMLayers = new Set()
                         const activeWorldMapSourceIds = Object.keys(style.sources)
-                        worldPmtilesFiles = await worldMap.pmtilesFiles
 
                         // Create FQR sources and layers by copying the same from the world map.
                         // Order of layers matters. We want the FQR layers to be after the world map layers
@@ -1156,7 +1232,7 @@
             // don't match, resolve to `true` so that we know to reload the page.
             worldMap.pmtilesFilesCorrected = (async () => {
                 const PMTiles = await PMTilesPromise
-                worldPmtilesFiles = await worldMap.pmtilesFiles
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
                 const headers = {}
                 let corrected = false
 
