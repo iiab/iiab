@@ -18,3 +18,25 @@ from the current versions. The code will actively detect if version 5.0 or 6.0 d
 will always override '--reinstall' to protect current data. Staged upgrades might come in the future.
 
 On all version mongodb is not enabled in systemd, the service is started via sugarizer's unit file via Requires=
+
+apt depends libssl1.1
+libssl1.1
+  Depends: libc6 (>= 2.25)
+ |Depends: debconf (>= 0.5)
+  Depends: <debconf-2.0>
+    cdebconf
+    debconf
+  Breaks: isync (<< 1.3.0-2)
+  Breaks: lighttpd (<< 1.4.49-2)
+  Breaks: <python-boto> (<< 2.44.0-1.1)
+  Breaks: <python-httplib2> (<< 0.11.3-1)
+  Breaks: <python-imaplib2> (<< 2.57-5)
+  Breaks: <python3-boto> (<< 2.44.0-1.1)
+  Breaks: python3-imaplib2 (<< 2.57-5)
+
+apt rdepends libssl1.1
+libssl1.1
+Reverse Depends:
+  Depends: mongodb-org-mongos (>= 1.1.1)
+  Depends: mongodb-org-shell (>= 1.1.1)
+  Depends: mongodb-org-server (>= 1.1.1)
