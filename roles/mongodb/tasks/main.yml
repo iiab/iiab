@@ -71,16 +71,21 @@
     - name: Checking if mongodb's deb is installed
       when:
         - mongodb_preinstall_package.stdout is search('^[^ ]+ ok installed ')
+        - mongodb_installed is undefined
       block:
-        - name: Aha liar - mongodb is installed - Writing missing installed flag
-          lineinfile:
-            path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
-            regexp: '^mongodb_installed'
-            line: 'mongodb_installed: True'
+        - name: Detected installed MongoDB deb packages older than current versions
+          fail:    # FORCE IT RED, allowing adventurous/testing people to proceed at their own risk!
+            msg: >-
+              MongoDB {{ mongodb_preinstall_package.stdout.split()[-1] }} is already installed, but mongodb_version
+              is {{ mongodb_version }}. IIAB does not support MongoDB major-version upgrades. Not dealing with
+              mongodb_installed marker if missing.
+          when: mongodb_preinstall_package.stdout.split()[-1].split('.')[0] != mongodb_version.split('.')[0]
+          ignore_errors: yes
 
-        - name: "Set 'mongodb_installed: True'"
+        - name: "MongoDB is installed - Setting 'mongodb_installed: True' to record version in var_installed.yml"
           set_fact:
             mongodb_installed: True
+          when: mongodb_version is version('5.0', 'ne') # version 5 is safe to rerun repeatedly
 
     - name: Install MongoDB if 'mongodb_installed' not defined, e.g. in {{ iiab_state_file }}    # /etc/iiab/iiab_state.yml
       include_tasks: install.yml
