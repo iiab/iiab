@@ -122,7 +122,7 @@
     path: /etc/sysctl.d/98-iiab.conf
     state: absent
 
-- name: "3 network settings in /etc/sysctl.conf"
+- name: "IPv4 routing settings in /etc/sysctl.conf"
   sysctl:    # Places these settings in /etc/sysctl.conf, to survive reboot
     name: "{{ item.name }}"
     value: "{{ item.value }}"
@@ -133,6 +133,22 @@
     - { name: 'net.ipv4.conf.default.rp_filter', value: '1' }              # Default: 2.  Enable Spoof protection (reverse-path filter)
     - { name: 'net.ipv4.conf.default.accept_source_route', value: '0' }    # Default: 1.  Do not accept IP source route packets (we are not a router)
   when: not is_proot
+
+- name: "IPv6 routing settings in /etc/sysctl.conf (dual-stack LAN)"
+  sysctl:    # Places these settings in /etc/sysctl.conf, to survive reboot
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    state: present
+    reload: "{{ is_container is undefined }}"
+  with_items:
+    - { name: 'net.ipv6.conf.all.forwarding', value: '1' }                 # Default: 0.  Route between the dual-stack LAN and WAN
+    - { name: 'net.ipv6.conf.default.forwarding', value: '1' }             # Default: 0.  Same for interfaces created later (e.g. br0)
+    # accept_ra=2 keeps router advertisements working on the WAN even though
+    # forwarding is enabled -- otherwise the kernel would ignore the upstream
+    # IPv6 default route.
+    - { name: 'net.ipv6.conf.all.accept_ra', value: '2' }                  # Default: 1 (0 when forwarding)
+    - { name: 'net.ipv6.conf.default.accept_ra', value: '2' }              # Default: 1 (0 when forwarding)
+  when: not is_proot and ipv6_lan_enabled
 
 
 # UNUSED
