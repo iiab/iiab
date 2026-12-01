@@ -49,7 +49,10 @@ When enabled, the network role:
 - makes nginx (and the Captive Portal default server) listen on IPv6.
 
 With ``ipv6_lan_enabled: False`` (or when no LAN is configured), none of the
-above is applied and ``ip6tables`` is left untouched.
+above is applied and ``ip6tables`` is left untouched. IIAB also checks that
+the kernel has IPv6 enabled; if it does not, these steps are skipped (the
+network role re-enables IPv6 during install, and the next
+``sudo iiab-network`` then applies them).
 
 The firewall can still be inspected like its IPv4 counterpart::
 
