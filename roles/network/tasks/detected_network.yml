@@ -1,13 +1,13 @@
 # Similar code block in roles/vnstat/tasks/install.yml
-- name: Do we have a gateway? If 'ip route' specifies a default route, Ansible parses details here...
+- name: Show the default IPv4 and IPv6 facts (default routes, if any)
   debug:
-    var: ansible_facts.default_ipv4
+    msg: "IPv4: {{ ansible_facts.default_ipv4 | default('none') }}. IPv6: {{ ansible_facts.default_ipv6 | default('none') }}"
 
-- name: "If above ansible_facts.default_ipv4.gateway is defined, set WAN candidate 'discovered_wan_iface: {{ ansible_facts.default_ipv4.alias }}' -- using ansible_facts.default_ipv4.alias"
+- name: Set WAN candidate 'discovered_wan_iface' from the IPv4 or IPv6 default route
   set_fact:
-    discovered_wan_iface: "{{ ansible_facts.default_ipv4.alias }}"
+    discovered_wan_iface: "{{ ansible_facts.default_ipv4.alias | default(ansible_facts.default_ipv4.interface) | default(ansible_facts.default_ipv6.interface) }}"
   when:
-    - ansible_facts.default_ipv4.gateway is defined
+    - ansible_facts.default_ipv4.gateway is defined or ansible_facts.default_ipv6.gateway is defined
     - not is_proot
 
 # so this works
@@ -38,7 +38,7 @@
   set_fact:
     iiab_wan_iface: "{{ discovered_wan_iface }}"
     device_gw: "{{ discovered_wan_iface }}"
-  when: ansible_facts.default_ipv4.gateway is defined
+  when: ansible_facts.default_ipv4.gateway is defined or ansible_facts.default_ipv6.gateway is defined
 
 # 2022-07-22: Moved to netplan.yml AND restart.yml (REMOVE DUPLICATE CODE LATER?!)
 # - name: Figure out netplan file name
@@ -143,8 +143,9 @@
   when: look_for_ap.rc is defined and look_for_ap.rc == 0    # 2026-05-20: Rework due to ansible-core 2.21.0 breaking changes: #4405, PR #4406, PR #4409
   #when: (look_for_ap.skipped is not defined or look_for_ap.skipped is defined and not look_for_ap.skipped) and look_for_ap.failed is defined and not look_for_ap.failed
 
-- name: Detect wifi gateway active
-  shell: ip r | grep default | grep {{ discovered_wireless_iface }} | wc -l
+- name: Detect WiFi gateway active (IPv4 or IPv6)
+  shell: |
+    { ip route show default 2>/dev/null; ip -6 route show default 2>/dev/null; } | grep {{ discovered_wireless_iface }} | wc -l
   register: wifi_gateway_found
   when: discovered_wireless_iface != "none"
 
@@ -153,8 +154,9 @@
     has_wifi_gateway: True
   when: discovered_wireless_iface != "none" and (wifi_gateway_found.stdout | int > 0)
 
-- name: Detect secondary gateway active on all interfaces
-  shell: ip r | grep default | grep -v {{ discovered_wan_iface }} | awk '{print $5}'
+- name: Detect secondary gateway active on all interfaces (IPv4 or IPv6)
+  shell: |
+    { ip route show default 2>/dev/null; ip -6 route show default 2>/dev/null; } | grep -v {{ discovered_wan_iface }} | awk '{print $5}' | sort -u
   register: second_gateway_found
   changed_when: False
 
