@@ -69,11 +69,13 @@ matching Nodogsplash's pre-authentication flow. Desktop probes, including
 Windows/NCSI, Firefox, and Linux desktop checks, first redirect to that same
 splash and then redirect to the configured IIAB homepage after the grace
 period. The page explains that the network provides offline access. It lists
-manual IIAB addresses -- `http://box.lan` and `http://box.local` -- as large
-text that can be selected or tapped to copy. While the portal is active, both resolve to
-the IIAB server (see `capture-dnsmasq.j2`). This helps clients that cannot
-resolve the FQDN through mDNS (`box.local` is also advertised by mDNS/Avahi
-when the client supports it). The shared splash refreshes after eight seconds
+manual IIAB addresses -- `http://box.lan` and `http://box.local` with the
+default `iiab_hostname: box` -- as large text that can be selected or tapped
+to copy. While the portal is active, both resolve to the IIAB server (see
+`capture-dnsmasq.j2`). This helps clients that cannot resolve the FQDN through
+mDNS: `captiveportal_alt_hostnames` defaults to `{{ iiab_hostname }}.local`,
+the name Avahi advertises for this host, and the client must support mDNS.
+The shared splash refreshes after eight seconds
 for desktop clients so the Captive Portal backend can return the final `302`
 to the IIAB homepage. Desktop Apple clients may close the window; mobile
 clients may close the page. After the splash page has been shown for eight
