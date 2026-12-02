@@ -57,35 +57,30 @@
     owner: root
     mode: '0600'
 
-# 2026-10-29: SAFE TO DELETE THE NEXT 2 TASKS WHEN /run/mysqld IS NO LONGER SUPPORTED -- e.g. WHEN IIAB REQUIRES UBUNTU 26.10+ AND DEBIAN 14+ ?  LIKEWISE IN: roles/www_options/tasks/php-settings.yml
-- name: Create unit file to symlink dir /run/mariadbd -> /run/mysqld during every boot, but only on older OS's
-  copy:
-    dest: /etc/systemd/system/mariadb-runtime-directory-symlink.service
-    content: |
-      [Unit]
-      Description=Create MariaDB runtime directory symlink
-      After=mariadb.service
-      Requires=mariadb.service
-
-      [Service]
-      Type=oneshot
-      ExecStart=/bin/sh -c 'if [ -d /run/mysqld ] && [ ! -e /run/mariadbd ] && [ ! -L /run/mariadbd ]; then ln -s /run/mysqld /run/mariadbd; fi'
-      RemainAfterExit=yes
-
-      [Install]
-      WantedBy=multi-user.target
+# 8.3-era compat: older MariaDB (Debian 13, Ubuntu 24.04-26.04) keeps its socket
+# in /run/mysqld, while mariadb_socket points at /run/mariadbd.  This runs after
+# every start of mariadb.service -- so the socket already exists -- as root ('+'
+# overrides User=mysql), and only where MariaDB really uses /run/mysqld.
+- name: Create systemd drop-in dir for mariadb.service
+  file:
+    path: /etc/systemd/system/mariadb.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
   when: not is_proot
 
-- name: Daemon-reload then enable and start mariadb-runtime-directory-symlink.service
-  systemd_service:
-    daemon_reload: yes
-    name: mariadb-runtime-directory-symlink.service
-    enabled: true
-    state: started
+- name: Create drop-in to symlink dir /run/mariadbd -> /run/mysqld on older MariaDB
+  copy:
+    dest: /etc/systemd/system/mariadb.service.d/iiab-runtime-directory-symlink.conf
+    content: |
+      [Service]
+      ExecStartPost=-+/usr/bin/sh -c 'if [ -S /run/mysqld/mysqld.sock ] && [ ! -e /run/mariadbd ]; then ln -s /run/mysqld /run/mariadbd; fi'
   when: not is_proot
 
 - name: Restart MySQL systemd service ({{ mysql_service }}) to permit configuration
   systemd_service:
+    daemon_reload: yes
     name: "{{ mysql_service }}"
     state: restarted
   when: not is_proot
