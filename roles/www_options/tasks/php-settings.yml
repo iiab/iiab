@@ -103,15 +103,19 @@
 # important context to implementers modifying both php.ini files after the fact.
 
 
-# 2026-10-29: DELETE THIS IN COMING MONTHS IF NOT WEEKS?  LIKEWISE IN: roles/mysql/tasks/install.yml
-- name: Force PHP to use socket /run/mariadbd/mysqld.sock instead of /run/mysqld/mysqld.sock if Ubuntu 26.10 (UNTIL UPSTREAM CLEANS UP!)
+# PHP's compiled-in *default_socket lags behind MariaDB's runtime dir, so point
+# it at the socket MariaDB actually uses (see vars/default_vars.yml).  On older
+# OS's both already use /run/mysqld, so there's nothing to override.
+- name: Point PHP's MySQL extensions at MariaDB's socket ({{ mariadb_socket }})
   copy:
     dest: "/etc/php/{{ php_version }}/{{ item }}/conf.d/99-mariadb-socket.ini"
     content: |
-      pdo_mysql.default_socket = /run/mariadbd/mysqld.sock
-      mysqli.default_socket = /run/mariadbd/mysqld.sock
+      pdo_mysql.default_socket = {{ mariadb_socket }}
+      mysqli.default_socket = {{ mariadb_socket }}
   loop: [fpm, cli]
-  when: os_ver == "ubuntu-2610"
+  when:
+    - not is_proot
+    - mariadb_run_dir == '/run/mariadbd'
 
 
 - name: Restart 'php{{ php_version }}-fpm' systemd service
