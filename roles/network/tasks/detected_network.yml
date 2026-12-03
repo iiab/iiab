@@ -195,29 +195,56 @@
   when: num_lan_interfaces != 0    # Var type 'integer' starting w/ ansible-core 2.19 -- previously var type had been 'AnsibleUnsafeText'
   register: lan_list_result
 
-# If 2 interfaces found in gateway mode, with one wifi, declare other to be wan
-#- name: In gateway mode with one wifi adapter, the other is WAN
-#  set_fact:
-#      iiab_wan_iface: "{{ discovered_lan_iface }}"
-#      iiab_lan_iface: "{{ discovered_wireless_iface }}"
-#      num_lan_interfaces: "1"
-#  when: iiab_lan_enabled and iiab_wan_enabled and num_lan_interfaces == "2" and discovered_wireless_iface != "none" and iiab_wan_iface == "none"
+# this is looks for slaves that are not part of br0
+# suppresses false positives in CI gathered when viewing ip a
+- name: Check for bridges in LAN list
+  shell:
+    cmd: ip -o link show {{ item | trim }} | grep -w master | grep -v br0 | awk -F ":" '{print $2}'
+  when: (lan_list_result.stdout_lines | default([])) | length > 0
+  register: lan_list_exclude
+  loop: "{{ lan_list_result.stdout_lines | default([]) }}"
+  failed_when: lan_list_exclude.rc not in [0, 1]
 
-# Select an adapter that is not WAN and not wireless
-# if there is more than one the last one wins
+- name: Inspect registered variable structures
+  when: num_lan_interfaces != 0
+  ansible.builtin.debug:
+    var: "{{ item }}"
+  loop:
+    - lan_list_result
+    - lan_list_exclude
+
+# this value is for recording and gating other tasks lets keep it simple for a single interface but the last match wins
+- name: Set 'discovered_wired_iface' that is not part of a bridge
+  set_fact:
+    discovered_wired_iface: "{{ item | trim }}"
+  loop: "{{ lan_list_result.stdout_lines }}"
+  when:
+    - lan_list_result.stdout is defined
+    - lan_list_exclude.results | selectattr('rc', 'equalto', 0) | list | length > 0
+    - item | trim not in (lan_list_exclude.results | map(attribute='stdout') | flatten)
+
+#- name: Set discovered_wired_iface if present
+#  ansible.builtin.set_fact:
+#    discovered_wired_iface: "{{ item | trim }}"
+#  vars:
+#    bridged_ifaces: >-
+#      {{
+#        (lan_list_exclude.results.stdout_lines | default([]))
+#        | selectattr('rc', 'defined')
+#        | selectattr('rc', 'equalto', 0)
+#        | map(attribute='item')
+#        | list
+#      }}
+#  when:
+#    - (lan_list_result.stdout_lines | default([])) | length > 0
+#  loop: "{{ (lan_list_result.stdout_lines | default([])) | difference(bridged_ifaces) }}"
+
 - name: Fake out detection if rpi_image is defined
   set_fact:
     discovered_wireless_iface: wlan0
     hostapd_enabled: True
     can_be_ap: True
   when: rpi_image is defined
-
-- name: Set discovered_wired_iface if present
-  set_fact:
-    discovered_wired_iface: "{{ item | trim }}"
-  when: lan_list_result.stdout_lines is defined and item | trim != discovered_wireless_iface
-  with_items:
-    - "{{ lan_list_result.stdout_lines }}"
 
 - name: Set iiab_wireless_lan_iface to discovered_wireless_iface ({{ discovered_wireless_iface }}) if not none
   set_fact:
