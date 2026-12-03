@@ -384,4 +384,21 @@ if [[ "$REQUEST_STATUS" == 3* ]]; then
         fail "local IP $LOCAL_IP redirects to the captive splash"
 fi
 
+# An external IPv4 literal intercepted by the port-80 DNAT must reach the
+# portal, not the normal server. Connecting to BASE_URL while sending
+# Host: 1.1.1.1 exercises the same nginx routing as the DNAT: the address is
+# not one of the host's own addresses, so it falls through to the portal and
+# is redirected to the canonical homepage.
+request \
+    external-ip-literal "$(client_ip 9)" "1.1.1.1" / "$BROWSER_UA"
+assert_status 302
+assert_location "$HOME_URL"
+
+# An unknown hostname that reaches the portal is not a probe; it redirects to
+# the canonical homepage rather than the splash.
+request \
+    unknown-host-homepage "$(client_ip 10)" "httpforever.com" / "$BROWSER_UA"
+assert_status 302
+assert_location "$HOME_URL"
+
 printf 'All captive portal curl integration tests passed.\n'
