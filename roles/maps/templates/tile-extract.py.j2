@@ -12,8 +12,10 @@ HOSTING_DIR = Path("{{ maps_serve_path }}")
 PMTILES = "{{ maps_tools.pmtiles.executable_path }}"
 TMP_DIR = Path("/library/downloads/maps")
 # Seconds to wait for the catalog and the mirrors; without a timeout, a
-# connection that stops answering waits forever
-HTTP_TIMEOUT = {{ download_timeout }}
+# connection that stops answering waits forever.
+# Making the jinja template var a string and then casting it back to int so
+# that the template is valid python that can be checked with linters.
+HTTP_TIMEOUT = int("{{ download_timeout }}")
 # Other map downloads also use TMP_DIR, so the lock for Full Quality Regions
 # is a file of its own
 LOCK_FILE = TMP_DIR / ".full-region.lock"
@@ -307,7 +309,7 @@ def list_files(root):
 
 # Main functions
 
-def delete_extract(extract_name, noninteractive=False):
+def delete_extract(extract_name, noninteractive):
     """
     Delete the Full Quality Region named `extract_name` if it exists, and the
     files of an unfinished download of it.
@@ -442,12 +444,22 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
             signal.signal(sig, handler)
     return (signals[0] if signals else None), proc.returncode, stdout
 
-def create_extract(new_fqr, extract_name, extract_paths, progress_json, download_threads):
+def create_extract(new_fqr, extract_name, progress_json, download_threads, noninteractive):
+    # Check for conflicts with existing data. We do this here to save time on the estimate.
+    check_for_conflicts(new_fqr, extract_name)
+
+    extract_paths = get_new_extract_paths(extract_name)
+    # Get a download estimate and give users a chance to back out.
+    if not noninteractive and not approve_download_size(new_fqr, extract_paths):
+        sys.exit(1)
+
+    # Now that we're ready to go, lock it.
     lock_full_regions()
+
+    # Now that we're locked, check again for conflicts with existing data.
     # Another run can have downloaded this region, or an overlapping one,
-    # while this one waited for the size confirmation
-    if not check_for_overlaps(new_fqr) or not check_for_existing_name(extract_name):
-        sys.exit("Error: a region with this name, or an overlapping region, now exists. Nothing was downloaded.")
+    # while this one waited for the size confirmation.
+    check_for_conflicts(new_fqr, extract_name, second_run=True)
 
     # Extract them all successfully before moving them.
     # Assumes it doesn't exist yet
@@ -563,19 +575,22 @@ def get_estimates(new_fqr, extract_paths):
 
 def approve_download_size(new_fqr, extract_paths):
     # pmtiles continues an unfinished download only for the same rectangle
-    if any(paths["download"].exists() for paths in extract_paths.values()):
-        log(
-            "Found an unfinished download with this name. It continues if the "
-            "rectangle is the same as before; with another rectangle it starts again."
-        )
+    previous_download = any(paths["download"].exists() for paths in extract_paths.values())
+    PREVIOUS_DOWNLOAD_WARNING = (
+        "It looks like you might be resuming a previous download. If you requested this region"
+        "\npreviously (with the same name and boundaries), it will continue where it left off."
+        "\nOtherwise it will start again."
+    )
 
     log("Determining download size...")
 
     extract_sizes = get_estimates(new_fqr, extract_paths)
     if extract_sizes is None:
-        return yes_no(
-            "Cannot get file size estimate due to unexpected output from pmtiles. Download anyway?"
-        )
+        if previous_download:
+            log()
+            log(PREVIOUS_DOWNLOAD_WARNING)
+        log()
+        return yes_no("Cannot get file size estimate due to unexpected output from pmtiles. Download anyway?")
 
     # Convert the file sizes back to the best available unit
     transfer_total = sum(size['transfer'] for size in extract_sizes.values())
@@ -592,50 +607,75 @@ def approve_download_size(new_fqr, extract_paths):
     _, _, free_b = shutil.disk_usage(TMP_DIR)
 
     # Ask the user if they're okay with the size.
-    return yes_no(
-        f"\nNew region will be {display(transfer_total)} downloaded, "
+
+    log()
+    log(
+        f"New region will be {display(transfer_total)} downloaded, "
         f"{display(archive_total)} on disk. This will"
-        f"\nleave about {display(free_b - archive_total)} free space on this partition. Continue?",
+        f"\nleave about {display(free_b - archive_total)} free space on this partition."
     )
 
-def check_for_existing_name(extract_name):
+    if previous_download:
+        log()
+        log(PREVIOUS_DOWNLOAD_WARNING)
+
+    log()
+    return yes_no("Continue?")
+
+def check_for_conflicts(new_fqr, extract_name, second_run=False):
+    """
+    Assumes new_fqr and existing fqr meta.json bboxes are validated
+    """
+
+    # `EXIT_CONFLICT` implies that a region exists with the same
+    # name as `extract_name` or which overlaps `new_fqr`.
+    EXIT_CONFLICT = 5
+
+    SECOND_RUN_MESSAGE = "A conflicting region was created while running this command:"
+
+    # Look for name conflicts.
+    #
     # For simplicity, we will fail if there is a directory called `get_extract_dir(extract_name)`
     # even if it's empty. Let the user sort it out, i.e. delete it if they want.
-
     if get_extract_dir(extract_name).exists():
         # TODO - Offer to send the user into the deletion sequence
         # automatically. It's a separate non-trivial task because the deletion
         # sequence itself has yes/no logic related to unexpected files. And so
         # the deletion may not happen, which we then have to account for here.
+        # (Though, maybe we don't want to do that on the second call to this
+        # function since it would mean that something was *just* created in
+        # the middle of running this one.)
         #
         # I specifically say "looks like" because this comes up (as it should)
         # even if you have an invalid fqr, i.e. a directory without a meta.json
         # file. Such a directory would, all the same, block you from
         # downloading a new region with that name.
-        log(
-            f"It looks like you already have a Full Quality Region called \"{extract_name}\". "
-            "To delete this region, run:"
-        )
+        #
         # TODO - recommend an "update" (if they have a meta.json) in case that's
         #   what they want to do, when we implement that
-        log()
-        log(delete_command(extract_name))
-        return False
-    return True
+        if second_run:
+            log()
+            log(SECOND_RUN_MESSAGE)
 
-def check_for_overlaps(new_fqr):
-    """
-    Assumes new_box and existing boxes are validated
-    """
+        log(
+            f"It looks like you already have a Full Quality Region called \"{extract_name}\". "
+            f"To delete this region, run:\n\n{delete_command(extract_name)}"
+        )
+        sys.exit(EXIT_CONFLICT)
+
+    # Look for overlaps with existing regions.
     for extract_name, fqr_dir in get_all_fqr_dirs().items():
         # NOTE - If we fail to load an FQR, we don't check it for overlaps. This may of course get
         # a little tricky if it somehow gets repaired later. But we'll have to deal with it the same
         # way we deal with implementers who informally add FQRs that overlap (which is TBD).
         existing_fqr, error = get_fqr(extract_name, fqr_dir)
         if not error and existing_fqr.overlaps(new_fqr):
-            return False
+            if second_run:
+                log()
+                log(SECOND_RUN_MESSAGE)
 
-    return True
+            log("It looks like you have a Full Quality Region that overlaps the one you are trying to create.")
+            sys.exit(EXIT_CONFLICT)
 
 # Somewhat redundant with errors displayed on the front end, but it may be
 # useful for CLI debugging. It shows helpful commands etc.
@@ -756,7 +796,6 @@ def main():
         case "extract":
             extract_name = args.extract_name
             extract_box_str = args.extract_box or args.extract_box_option
-            noninteractive = args.yes
             progress_json = args.progress == "json"
             download_threads = args.threads
 
@@ -766,26 +805,8 @@ def main():
             except Exception as e:
                 sys.exit(f"Error parsing extract box: {e}")
 
-            # Check arguments against existing data
-            if not check_for_overlaps(new_fqr):
-                if noninteractive:
-                    sys.exit(0)
-                else:
-                    sys.exit("error: you cannot download overlapping full quality regions")
-
-            if not check_for_existing_name(extract_name):
-                if noninteractive:
-                    sys.exit(0)
-                else:
-                    sys.exit(1)
-
-            extract_paths = get_new_extract_paths(extract_name)
-            # Get a download estimate and give users a chance to back out
-            if not noninteractive and not approve_download_size(new_fqr, extract_paths):
-                sys.exit(1)
-
             # Do the extracts
-            create_extract(new_fqr, extract_name, extract_paths, progress_json, download_threads)
+            create_extract(new_fqr, extract_name, progress_json, download_threads, args.yes)
             debug_extracts_json()
 
 if __name__ == "__main__":
