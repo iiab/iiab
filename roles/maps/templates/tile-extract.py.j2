@@ -574,13 +574,21 @@ def get_estimates(new_fqr, extract_paths):
 
 
 def approve_download_size(new_fqr, extract_paths):
+    # pmtiles continues an unfinished download only for the same rectangle
+    previous_download = any(paths["download"].exists() for paths in extract_paths.values())
+    PREVIOUS_DOWNLOAD_WARNING = (
+        "It looks like you might be resuming a previous download. If you requested this region"
+        " previously (with the same name and boundaries), it will continue where it left off."
+        " Otherwise it will start again."
+    )
+
     log("Determining download size...")
 
     extract_sizes = get_estimates(new_fqr, extract_paths)
     if extract_sizes is None:
-        return yes_no(
-            "Cannot get file size estimate due to unexpected output from pmtiles. Download anyway?"
-        )
+        if previous_download:
+            log(PREVIOUS_DOWNLOAD_WARNING + "\n\n")
+        return yes_no("Cannot get file size estimate due to unexpected output from pmtiles. Download anyway?")
 
     # Convert the file sizes back to the best available unit
     transfer_total = sum(size['transfer'] for size in extract_sizes.values())
@@ -598,22 +606,18 @@ def approve_download_size(new_fqr, extract_paths):
 
     # Ask the user if they're okay with the size.
 
-    prompt = (
+    log(
         f"\nNew region will be {display(transfer_total)} downloaded, "
         f"{display(archive_total)} on disk. This will"
         f"\nleave about {display(free_b - archive_total)} free space on this partition."
     )
 
-    # pmtiles continues an unfinished download only for the same rectangle
-    if any(paths["download"].exists() for paths in extract_paths.values()):
-        prompt += (
-            "\n\nIt looks like you might be resuming a previous download. If you requested this region"
-            " previously (with the same name and boundaries), it will continue where it left off."
-        )
+    if previous_download:
+        log("\n\n" + PREVIOUS_DOWNLOAD_WARNING)
 
-    prompt += "\n\nContinue?"
+    log("\n\n")
 
-    return yes_no(prompt)
+    return yes_no("Continue?")
 
 def check_for_conflicts(new_fqr, extract_name, second_run=False):
     """,
