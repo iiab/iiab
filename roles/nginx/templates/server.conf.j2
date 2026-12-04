@@ -1,6 +1,26 @@
 server {
     root {{ doc_root }};
-    server_name $hostname;    # e.g. box.lan, set dynamically when NGINX starts
+    # The configured hostname is assigned to the machine by the 0-init role.
+    # Use it literally and deduplicate aliases so nginx never sees a duplicate
+    # name when configured values overlap. '$hostname' is nginx's special name
+    # for the machine hostname as read when nginx starts: normally the same as
+    # iiab_hostname, but it also covers a hostname changed outside IIAB.
+    #
+    # When the captive portal is enabled, an external IPv4 literal such as
+    # http://1.1.1.1 can reach nginx through the port-80 DNAT with its Host
+    # header intact. Matching every IPv4 literal here would serve the menu and
+    # skip the portal, so only the host's own addresses match while the portal
+    # is enabled. When the portal is disabled, keep the broad IPv4 match so
+    # WAN, loopback, and DHCP addresses still reach IIAB.
+{% set portal_enabled = captiveportal_enabled | default(false) | bool %}
+{% set local_ipv4 = ansible_all_ipv4_addresses | default([], true) %}
+{% set server_names = [iiab_hostname, '$hostname', iiab_fqdn, iiab_hostname ~ '.local', lan_ip, '127.0.0.1', 'box', 'box.lan', 'box.local', 'localhost'] | unique | list %}
+{% if portal_enabled %}
+{% set server_names = (server_names + local_ipv4) | unique | list %}
+    server_name {{ server_names | join(' ') }};
+{% else %}
+    server_name {{ server_names | join(' ') }} ~^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$;
+{% endif %}
     #server_name {{ iiab_hostname }}.{{ iiab_domain }};
     #server_name {{ iiab_hostname }};
     listen {{ nginx_port }};
