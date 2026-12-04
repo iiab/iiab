@@ -8,11 +8,12 @@ Most operating systems detect a captive portal with an HTTP connectivity probe. 
 
 Each operating system sends an initial HTTP probe to one of its own websites to test Internet access. The IIAB captive portal uses the hostname list in `checkurls` and redirects those probe requests to the IIAB server, which forwards them to the IIAB homepage.
 
-The portal is active when all of these conditions are true:
+The portal is active with these settings:
 
-- `captiveportal_enabled: True`
-- A LAN interface is present.
-- `iiab_gateway_enabled` is not `True` (IIAB does not provide Internet access to clients).
+```yaml
+captiveportal_enabled: True
+iiab_gateway_enabled: False
+```
 
 While the portal is active:
 
