@@ -122,6 +122,13 @@
         - not is_raspbian and not network_manager_active and not systemd_networkd_active
         - not is_proot
     #### end network layout
+    - name: Clean up retired WiFi/Bluetooth sysctl drop-ins
+      file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /etc/sysctl.d/98-iiab.conf
+        - /etc/sysctl.d/99-iiab.conf
 
     - name: Restart services (and clone wifi to create ap0 if necessary)
       include_tasks: restart.yml
@@ -137,6 +144,20 @@
 - name: "2025-03-31: WiFi firmware was crashing OFTEN in NM-debian.yml above, so let's help everyone better monitor in future, on RPi or elsewhere"
   include_tasks: roles/firmware/tasks/warn_fw_crash.yml
 
+- name: When systemd-networkd is the backend both the hostapd and wifi client country_code must match.
+  fail:    # FORCE IT RED, allowing adventurous/testing people to proceed at their own risk!
+    msg: >-
+      Ensure that 'host_country_code:' in local_vars.yml is set to the same 'regulatory-domain:' as files found in
+      /etc/netplan/ and/or passed from the "Kernel command line", how that is done varies between OSs. You need to
+      use sudo to view files within within /etc/netplan/. The other place to look would be in /etc/iiab/iiab.ini
+      for 'cmdline_country_code', if present.
+  when:
+    - systemd_networkd_active
+    - network_enabled
+    - hostapd_enabled
+    - host_country_code_found != "UNSET"
+    - host_country_code_found !=  host_country_code
+  ignore_errors: yes
 
 - name: Create {{ iiab_etc_path }}/install-flags/iiab-network-complete on second pass of network role
   file:
