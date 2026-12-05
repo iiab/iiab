@@ -30,12 +30,24 @@
 
 # can be more than one wired interface
 - name: Wired enslaving - Assigns lan_list_results to br0 as wired slaves if present
+  when: iiab_wired_lan_iface is defined and num_lan_interfaces | int >= 1
+# and not has_netplan
   template:
     src: network/systemd-br0-slave.j2
     dest: /etc/systemd/network/IIAB-Slave-{{ item | trim }}.network
-  with_items:
-    - "{{ lan_list_result.stdout_lines | difference(lan_list_exclude.stdout_lines) }}"
-  when: iiab_wired_lan_iface is defined and num_lan_interfaces | int >= 1 and not has_netplan
+  loop: >-
+    {{
+      (lan_list_result.stdout_lines | default([]) | map('trim'))
+      | difference(
+          lan_list_exclude.results
+          | default([])
+          | selectattr('stdout_lines', 'defined')
+          | map(attribute='stdout_lines')
+          | flatten
+          | map('trim')
+        )
+      | reject('equalto', '')
+    }}
 
 - name: Remove static WAN template
   file:
