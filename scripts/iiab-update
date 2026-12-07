@@ -17,28 +17,44 @@
         exit 1
     fi
 
-    if [[ $1 == "-f" || $1 == "--fast" ]]; then
-        echo -e "\n\n\e[44;1mAttempting a FAST upgrade of IIAB Calibre-Web...\e[0m\n"
-        echo -e "\n\e[33m'iiab-update -f' DOES NOT apply apt updates.\e[0m"
+    # iiab-update replaces itself in /usr/bin below.  A running bash script keeps
+    # the copy it started with, so logic added by the pull would otherwise only
+    # take effect on the next run.  Re-exec once, after the self-update, when
+    # that happens.
+    if [[ ${IIAB_UPDATE_REEXEC:-0} == 1 ]]; then
+        echo -e "\n\n\e[44;1mContinuing with the updated iiab-update...\e[0m\n"
     else
-        echo -e "\n\n\e[44;1mUpgrading IIAB core software: (apt updates, Ansible, Admin Console, etc)\e[0m\n"
-        echo -e "\n\e[44;1mOr try 'iiab-update -f' for a FAST upgrade of IIAB Calibre-Web!\e[0m\n\n"
-        echo -e "\e[4mNow running: apt update\e[0m\n"
-        apt update
-        echo -e "\n\e[4mNow running: apt dist-upgrade -y\e[0m\n"
-        apt dist-upgrade -y
-        echo -e "\n\e[4mNow running: apt autoremove -y\e[0m\n"
-        apt autoremove -y
+        if [[ $1 == "-f" || $1 == "--fast" ]]; then
+            echo -e "\n\n\e[44;1mAttempting a FAST upgrade of IIAB Calibre-Web...\e[0m\n"
+            echo -e "\n\e[33m'iiab-update -f' DOES NOT apply apt updates.\e[0m"
+        else
+            echo -e "\n\n\e[44;1mUpgrading IIAB core software: (apt updates, Ansible, Admin Console, etc)\e[0m\n"
+            echo -e "\n\e[44;1mOr try 'iiab-update -f' for a FAST upgrade of IIAB Calibre-Web!\e[0m\n\n"
+            echo -e "\e[4mNow running: apt update\e[0m\n"
+            apt update
+            echo -e "\n\e[4mNow running: apt dist-upgrade -y\e[0m\n"
+            apt dist-upgrade -y
+            echo -e "\n\e[4mNow running: apt autoremove -y\e[0m\n"
+            apt autoremove -y
+        fi
+
+        cd /opt/iiab/iiab
+        if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then    # Permit detritus, e.g. untracked files like adm-run-roles-tmp.yml
+            echo -e "\n\n\e[41;1mIn /opt/iiab/iiab, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
+            exit 1
+        fi
+        echo -e "\n\n\e[4mNow running: git pull https://github.com/iiab/iiab --no-rebase --no-edit\e[0m\n"
+        git pull https://github.com/iiab/iiab --no-rebase --no-edit
+        echo
+
+        if [[ -f /usr/bin/iiab-update ]] && ! cmp -s scripts/iiab-update /usr/bin/iiab-update; then
+            cp -u scripts/iiab-update /usr/bin/iiab-update
+            echo -e "\n\e[4miiab-update itself changed. Re-running the updated script...\e[0m\n"
+            IIAB_UPDATE_REEXEC=1 exec /usr/bin/iiab-update "$@"
+        fi
     fi
 
     cd /opt/iiab/iiab
-    if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then    # Permit detritus, e.g. untracked files like adm-run-roles-tmp.yml
-        echo -e "\n\n\e[41;1mIn /opt/iiab/iiab, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
-        exit 1
-    fi
-    echo -e "\n\n\e[4mNow running: git pull https://github.com/iiab/iiab --no-rebase --no-edit\e[0m\n"
-    git pull https://github.com/iiab/iiab --no-rebase --no-edit
-    echo
     if grep -q 'tailscale_installed: True' /etc/iiab/iiab_state.yml; then
         echo -e "\e[4mNow running: cp -u roles/tailscale/templates/iiab-vpn /usr/bin\e[0m\n"
         cp -u roles/tailscale/templates/iiab-vpn /usr/bin
