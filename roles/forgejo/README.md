@@ -39,8 +39,9 @@ account.
 ## Updating
 
 By default the role tracks the **latest** Forgejo release: `forgejo_version:
-latest` is resolved at run time from the Codeberg releases API
-(`forgejo_releases_api`). To update, run:
+latest` is resolved at run time from the Codeberg releases API, falling back to
+Forgejo's own mirror if Codeberg is unavailable (`forgejo_releases_apis`). The
+binary is then downloaded from the same host that answered. To update, run:
 
 ```sh
 sudo ./runrole --reinstall forgejo
