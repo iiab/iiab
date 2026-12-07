@@ -98,6 +98,20 @@
     version: "{{ calibreweb_version }}"    # e.g. master, 0.6.22
   when: not calibreweb_venv.stat.exists
 
+# Python 3.13+ 'python3 -m venv' writes its own .gitignore (just '*') into the venv, which here is also the
+# git checkout: Calibre-Web's tracked .gitignore is replaced, 'git pull' fails if upstream changed that file,
+# and 'iiab-update -f' refuses to run. So it is put back before the pull and again after the venv step.
+- name: Put back Calibre-Web's own .gitignore in {{ calibreweb_venv_path }} before 'git pull', if 'python3 -m venv' replaced it
+  shell: |
+    if ! git diff --quiet -- .gitignore; then
+        git checkout -- .gitignore && echo restored
+    fi
+  args:
+    chdir: "{{ calibreweb_venv_path }}"
+  register: calibreweb_gitignore_pull
+  changed_when: "'restored' in calibreweb_gitignore_pull.stdout"
+  when: calibreweb_venv.stat.exists
+
 - name: cd {{ calibreweb_venv_path }} ; git pull {{ calibreweb_repo_url }} {{ calibreweb_version }} --no-rebase --no-edit -- if {{ calibreweb_venv_path }} exists
   command: git pull "{{ calibreweb_repo_url }}" "{{ calibreweb_version }}" --no-rebase --no-edit
   args:
@@ -148,6 +162,16 @@
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
     extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+
+- name: Put back Calibre-Web's own .gitignore in {{ calibreweb_venv_path }} after the venv step, if 'python3 -m venv' replaced it
+  shell: |
+    if ! git diff --quiet -- .gitignore; then
+        git checkout -- .gitignore && echo restored
+    fi
+  args:
+    chdir: "{{ calibreweb_venv_path }}"
+  register: calibreweb_gitignore
+  changed_when: "'restored' in calibreweb_gitignore.stdout"
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
 # https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
