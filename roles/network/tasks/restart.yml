@@ -24,12 +24,12 @@
     ### To Do transmission pbx etc.... that need to respond on WAN ###
 
 # UFW does not provide MASQ directly
-- name: Enable iiab-gen-iptables.service
-  when: captiveportal_enabled or iiab_gateway_enabled
+- name: Start iiab-gen-iptables.service
   systemd:
     name: iiab-gen-iptables.service
     daemon_reload: yes
     state: restarted
+  when: captiveportal_enabled or iiab_gateway_enabled
 
 - name: Restart wpa_supplicant service
   systemd:
@@ -53,7 +53,6 @@
   systemd:
     name: hostapd
     state: restarted
-    daemon_reload: yes
   when: hostapd_enabled and not no_net_restart and rpi_image is undefined
 
 # 2022-07-22: @jvonau suggests commenting this out as: "we really don't touch
@@ -115,36 +114,6 @@
 
 #- name: Waiting {{ hostapd_wait }} seconds for network to stabilize (dnsmasq will fail if br0 isn't in a 'up' state!)
 #  shell: sleep {{ hostapd_wait }}
-
-- name: Generate UFW rule set
-  shell: |
-    # free access to IIAB and oneway access LAN to WAN
-    {% if iiab_lan_iface is defined %}
-    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
-    ufw default allow outgoing on {{ iiab_lan_iface }}
-    ufw default allow incoming on {{ iiab_lan_iface }}
-    ufw default deny routed
-    ufw route allow in on {{ iiab_lan_iface }} out on {{ iiab_wan_iface }}
-    {% endif %}
-
-    ufw default allow outgoing on {{ iiab_wan_iface }}
-    # 0 is no access
-    ufw default deny incoming on {{ iiab_wan_iface }}
-    # Backwards compatible for un-upgraded local_vars files out in the wild.
-    {% if ports_externally_visible == 1 %}
-    ufw insert 1 allow in on {{ iiab_wan_iface }} to any port {{ sshd_port }}/tcp
-    {% endif %}
-    # Backwards compatible for un-upgraded local_vars files out in the wild.
-    {% if ports_externally_visible >= 1 %}
-    ufw insert 2 allow in on {{ iiab_wan_iface }} to any port {{ nginx_port }}/tcp
-    {% endif %}
-    ### discuss open ports on WAN - should just go though nginx ###
-    ### To Do transmission pbx etc.... that need to respond on WAN ###
-
-# UFW does not provide MASQ directly
-- name: Run /usr/bin/iiab-gen-iptables
-  when: captiveportal_enabled or iiab_gateway_enabled
-  command: /usr/bin/iiab-gen-iptables
 
 - name: Checking if WiFi slave is active
   shell: bridge -d link | grep {{ iiab_wireless_lan_iface }} | wc -l
