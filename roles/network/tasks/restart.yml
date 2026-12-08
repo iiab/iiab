@@ -86,6 +86,25 @@
 - name: Run /usr/bin/iiab-gen-iptables
   command: /usr/bin/iiab-gen-iptables
 
+# The firewall rebuild flushes filter and nat, which also deletes Tailscale's
+# ts-* chains and jumps.  tailscaled only recreates them when it starts, but
+# restarting it here could drop a remote SSH session over the tailnet, so tell
+# the operator instead.  The script prints the same note for direct callers
+# like iiab-internet-on|off, which Ansible does not show.
+- name: Check whether tailscaled is running
+  command: systemctl is-active tailscaled
+  register: tailscaled_is_active
+  changed_when: false
+  failed_when: false
+
+- name: Warn that the firewall rebuild removed Tailscale's netfilter rules
+  debug:
+    msg: >-
+      The firewall rebuild removed Tailscale's ts-* rules. Run
+      'systemctl restart tailscaled' to restore subnet-router/exit-node
+      forwarding and NAT (it briefly drops the tailnet).
+  when: tailscaled_is_active.stdout | default('') == "active"
+
 - name: Checking if WiFi slave is active
   shell: bridge -d link | grep {{ iiab_wireless_lan_iface }} | wc -l
 #  when: hostapd_enabled and discovered_wireless_iface != iiab_wan_iface and iiab_lan_iface == "br0"
