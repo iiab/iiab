@@ -35,6 +35,33 @@ set -e
 IPTABLES="/sbin/iptables -w 5"
 IPTABLES_DATA=/etc/iptables.up.rules
 
+# Old installs put every IIAB rule directly in the built-in chains.  The
+# marker makes the one-time cleanup that removes them run only once, so later
+# runs leave other tools' chains (Tailscale, Docker, ...) alone.
+IIAB_LEGACY_RULES_CLEARED=/etc/iiab/iptables-dedicated-chains
+
+# Create the chain if needed, then empty it.  The IIAB chains own every rule
+# this script generates.
+ensure_chain() {
+    local chain=$1
+    shift
+    if ! $IPTABLES "$@" -S "$chain" >/dev/null 2>&1; then
+        $IPTABLES "$@" -N "$chain"
+    fi
+    $IPTABLES "$@" -F "$chain"
+}
+
+# Replace any existing jump with exactly one at the top of the built-in chain.
+ensure_jump() {
+    local chain=$1
+    local target=$2
+    shift 2
+    while $IPTABLES "$@" -C "$chain" -j "$target" 2>/dev/null; do
+        $IPTABLES "$@" -D "$chain" -j "$target"
+    done
+    $IPTABLES "$@" -I "$chain" 1 -j "$target"
+}
+
 # 2023-02-25: bash scripts using default_vars.yml &/or local_vars.yml
 # https://github.com/iiab/iiab-factory/blob/master/iiab
 # https://github.com/iiab/iiab/blob/master/roles/firmware/templates/iiab-check-firmware#L10-14
@@ -138,107 +165,120 @@ elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 
     exit 1
 fi
 
-# Delete all existing firewall rules
-# Default-deny forwarding first: the policy survives -F -X, so forwarding stays
-# blocked while the rules below are rebuilt, and for any packet that no FORWARD
-# rule accepts.
+# Default-deny forwarding.  This is a policy, so it survives the one-time
+# legacy flush below and applies to any packet that no chain accepts.
 $IPTABLES -P FORWARD DROP
-$IPTABLES -F
-$IPTABLES -t nat -F
-$IPTABLES -X
+
+# Flush the old in-place IIAB rules once, so they do not stack on top of the
+# IIAB chains.  This is the only run that touches rules owned by other tools.
+if [ ! -e "$IIAB_LEGACY_RULES_CLEARED" ]; then
+    $IPTABLES -F
+    $IPTABLES -t nat -F
+    touch "$IIAB_LEGACY_RULES_CLEARED"
+fi
+
+ensure_chain IIAB-INPUT -t filter
+ensure_chain IIAB-FORWARD -t filter
+ensure_chain IIAB-PREROUTING -t nat
+ensure_chain IIAB-POSTROUTING -t nat
+
+ensure_jump INPUT IIAB-INPUT -t filter
+ensure_jump FORWARD IIAB-FORWARD -t filter
+ensure_jump PREROUTING IIAB-PREROUTING -t nat
+ensure_jump POSTROUTING IIAB-POSTROUTING -t nat
 
 # FIRST MATCH WINS - establish iptable rules, starting at the top:
 # (verify the resulting rule set by running 'iptables -L -v')
 # New to iptables?  Run/read 'man iptables' & 'man iptables-extensions'
 
 # Always accept loopback traffic
-$IPTABLES -A INPUT -i lo -j ACCEPT
+$IPTABLES -A IIAB-INPUT -i lo -j ACCEPT
 
 # Disable access to databases, on LAN-side and WAN-side
 # SunRPC
-$IPTABLES -A INPUT -p tcp --dport 111 -j DROP
-$IPTABLES -A INPUT -p udp --dport 111 -j DROP
+$IPTABLES -A IIAB-INPUT -p tcp --dport 111 -j DROP
+$IPTABLES -A IIAB-INPUT -p udp --dport 111 -j DROP
 # MySQL
-$IPTABLES -A INPUT -p tcp --dport 3306 -j DROP
-$IPTABLES -A INPUT -p udp --dport 3306 -j DROP
+$IPTABLES -A IIAB-INPUT -p tcp --dport 3306 -j DROP
+$IPTABLES -A IIAB-INPUT -p udp --dport 3306 -j DROP
 # PostgreSQL - not needed listens on lo only
-$IPTABLES -A INPUT -p tcp --dport 5432 -j DROP
-$IPTABLES -A INPUT -p udp --dport 5432 -j DROP
+$IPTABLES -A IIAB-INPUT -p tcp --dport 5432 -j DROP
+$IPTABLES -A IIAB-INPUT -p udp --dport 5432 -j DROP
 # CouchDB
-$IPTABLES -A INPUT -p tcp --dport 5984 -j DROP
-$IPTABLES -A INPUT -p udp --dport 5984 -j DROP
+$IPTABLES -A IIAB-INPUT -p tcp --dport 5984 -j DROP
+$IPTABLES -A IIAB-INPUT -p udp --dport 5984 -j DROP
 
 # Allow established connections, and those not coming from the outside
-$IPTABLES -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
-$IPTABLES -A INPUT -m state --state NEW -i $lan -j ACCEPT
+$IPTABLES -A IIAB-INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+$IPTABLES -A IIAB-INPUT -m state --state NEW -i $lan -j ACCEPT
 
 # Allow mDNS from WAN-side too (ON PURPOSE? WHY OUT OF CURIOSITY?)
-$IPTABLES -A INPUT -p udp --dport 5353 -j ACCEPT
+$IPTABLES -A IIAB-INPUT -p udp --dport 5353 -j ACCEPT
 
 #if [ "$wan" != "none" ] && [ "$network_mode" != "Appliance" ]; then
 if [ "$wan" != "none" ]; then
 
     # 1 = ssh only
     if [ "$ports_externally_visible" -ge 1 ]; then
-        $IPTABLES -A INPUT -p tcp --dport $sshd_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $sshd_port -m state --state NEW -i $wan -j ACCEPT
     fi
 
     # 2 = ssh + http-or-https (for Admin Console's box.lan/admin too)
     if [ "$ports_externally_visible" -ge 2 ]; then
         # For now this is implemented using Admin Console variable "gui_port" from:
         # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
-        $IPTABLES -A INPUT -p tcp --dport $gui_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $gui_port -m state --state NEW -i $wan -j ACCEPT
     fi
 
     # 3 = ssh + http-or-https + common IIAB services
     if [ "$ports_externally_visible" -ge 3 ]; then
-        $IPTABLES -A INPUT -p tcp --dport $azuracast_ports -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $azuracast_http_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $azuracast_https_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $calibre_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $calibreweb_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $cups_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $internetarchive_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $jupyterhub_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $kalite_server_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $kiwix_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $kolibri_http_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p udp --dport $luanti_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $mosquitto_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $nodered_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_ports -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_http_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_https_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $calibre_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $calibreweb_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $cups_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $internetarchive_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $jupyterhub_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $kalite_server_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $kiwix_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $kolibri_http_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p udp --dport $luanti_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $mosquitto_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $nodered_port -m state --state NEW -i $wan -j ACCEPT
 
         if is_true "$pbx_enabled"; then
-            $IPTABLES -A INPUT -p tcp --dport $pbx_http_port -m state --state NEW -i $wan -j ACCEPT
-            $IPTABLES -A INPUT -p udp --dport $pbx_signaling_ports_chan_sip -m state --state NEW -i $wan -j ACCEPT
-            $IPTABLES -A INPUT -p udp --dport $pbx_signaling_ports_chan_pjsip -m state --state NEW -i $wan -j ACCEPT
-            $IPTABLES -A INPUT -p udp --dport $pbx_data_ports -m state --state NEW -i $wan -j ACCEPT
+            $IPTABLES -A IIAB-INPUT -p tcp --dport $pbx_http_port -m state --state NEW -i $wan -j ACCEPT
+            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_signaling_ports_chan_sip -m state --state NEW -i $wan -j ACCEPT
+            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_signaling_ports_chan_pjsip -m state --state NEW -i $wan -j ACCEPT
+            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_data_ports -m state --state NEW -i $wan -j ACCEPT
         fi
 
-        $IPTABLES -A INPUT -p tcp --dport $sugarizer_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $transmission_http_port -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp --dport $transmission_peer_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $sugarizer_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $transmission_http_port -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp --dport $transmission_peer_port -m state --state NEW -i $wan -j ACCEPT
     fi
 
     # 4 = ssh + http-or-https + common IIAB services + Samba
     if [ "$ports_externally_visible" -ge 4 ]; then
-        $IPTABLES -A INPUT -p udp --dport $samba_udp_ports -m state --state NEW -i $wan -j ACCEPT
-        $IPTABLES -A INPUT -p tcp -m multiport --dports $samba_tcp_mports -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p udp --dport $samba_udp_ports -m state --state NEW -i $wan -j ACCEPT
+        $IPTABLES -A IIAB-INPUT -p tcp -m multiport --dports $samba_tcp_mports -m state --state NEW -i $wan -j ACCEPT
     fi
 
     if [ "$lan" != "none" ]; then
         # Typically False, to keep client machines (e.g. students) off the Internet
         if is_true "$iiab_gateway_enabled"; then
-            $IPTABLES -A POSTROUTING -t nat -o $wan -j MASQUERADE
+            $IPTABLES -t nat -A IIAB-POSTROUTING -o $wan -j MASQUERADE
         fi
 
         # 3 or 4 IP forwarding rules
-        $IPTABLES -A FORWARD -i $wan -o $lan -m state --state ESTABLISHED,RELATED -j ACCEPT
+        $IPTABLES -A IIAB-FORWARD -i $wan -o $lan -m state --state ESTABLISHED,RELATED -j ACCEPT
         # HTTPS cannot be intercepted by the Captive Portal without breaking
         # certificate validation. Reject external HTTPS promptly instead of
         # allowing clients to wait for a connection timeout.
         # HTTP probe traffic remains handled by the port-80 DNAT below.
         if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
-            $IPTABLES -A FORWARD -i $lan -o $wan -p tcp --dport 443 \
+            $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -p tcp --dport 443 \
                 -j REJECT --reject-with tcp-reset
         fi
         # Allow outgoing LAN connections only when IIAB provides Internet to
@@ -248,18 +288,18 @@ if [ "$wan" != "none" ]; then
         # these packets are rejected so the client fails fast and the captive
         # portal (probe DNS diversion + port-80 DNAT) answers probes.
         if is_true "$iiab_gateway_enabled"; then
-            $IPTABLES -A FORWARD -i $lan -o $wan -j ACCEPT
+            $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -j ACCEPT
         else
-            $IPTABLES -A FORWARD -i $lan -o $wan -j REJECT --reject-with icmp-host-unreachable
+            $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -j REJECT --reject-with icmp-host-unreachable
         fi
         # Don't forward from the outside to the inside
-        $IPTABLES -A FORWARD -i $wan -o $lan -j DROP
+        $IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
     fi
 
     # 5 = "all but databases"
     if [ "$ports_externally_visible" -lt 5 ]; then
         # Drop everything else arriving via WAN
-        $IPTABLES -A INPUT -i $wan -j DROP
+        $IPTABLES -A IIAB-INPUT -i $wan -j DROP
     fi
 fi
 
@@ -282,8 +322,8 @@ fi
 # The redirect requires a LAN: in appliance mode (lan=none) there are no
 # clients to divert, and iptables would reject the rules.
 if [ "$lan" != "none" ] && { ! is_true "$iiab_gateway_enabled" || is_true "$block_DNS"; }; then
-    $IPTABLES -t nat -A PREROUTING -i $lan -p tcp --dport 53 ! -d $lan_ip -j DNAT --to $lan_ip:53
-    $IPTABLES -t nat -A PREROUTING -i $lan -p udp --dport 53 ! -d $lan_ip -j DNAT --to $lan_ip:53
+    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 53 ! -d $lan_ip -j DNAT --to $lan_ip:53
+    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p udp --dport 53 ! -d $lan_ip -j DNAT --to $lan_ip:53
 fi
 
 # if [ "$HTTPCACHE_ON" == "True" ]; then    # Via /etc/iiab/iiab.env
@@ -297,11 +337,11 @@ fi
 # DNAT change together.
 if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_gateway_enabled"; then
     if is_true "$captiveportal_log_probes"; then
-        $IPTABLES -t nat -A PREROUTING -i $lan -p tcp --dport 80 \
+        $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 \
             -m state --state NEW ! -d "$lan_ip/$lan_netmask" \
             -j LOG --log-prefix "WWW-ATTEMPT: "
     fi
-    $IPTABLES -t nat -A PREROUTING -i $lan -p tcp --dport 80 \
+    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 \
         ! -d "$lan_ip/$lan_netmask" -j DNAT --to "$lan_ip:80"
 fi
 
@@ -334,19 +374,43 @@ if [ "$dnsmasq_changed" = true ]; then
 fi
 
 if is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
-    $IPTABLES -t nat -A PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to $lan_ip:3128
+    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to $lan_ip:3128
 fi
 
-# Save the whole rule set
-netfilter-persistent save
-
-# The flush above also removes Tailscale's ts-* chains and jumps, and
-# tailscaled only recreates them when it starts.  Warn rather than restart:
-# doing it here would drop a remote SSH session over Tailscale.  Client-only
-# nodes usually keep working; subnet routers and exit nodes need the restart.
-if systemctl is-active --quiet tailscaled; then
-    echo "NOTE: the firewall rebuild removed Tailscale's netfilter rules." >&2
-    echo "      Run 'systemctl restart tailscaled' to restore them (briefly drops the tailnet)." >&2
+# Persist only the IIAB chains, when netfilter-persistent was already in use.
+# Saving the whole ruleset would also capture Tailscale's, Docker's, etc.
+# chains; netfilter-persistent restores this file at boot.
+if command -v netfilter-persistent >/dev/null 2>&1 && [ -d /etc/iptables ]; then
+    IIAB_RULES=$(mktemp /etc/iptables/rules.v4.XXXXXX)
+    trap 'rm -f "$IIAB_RULES"' EXIT
+    {
+        echo '*filter'
+        echo ':INPUT ACCEPT [0:0]'
+        echo ':FORWARD DROP [0:0]'
+        echo ':OUTPUT ACCEPT [0:0]'
+        echo ':IIAB-INPUT - [0:0]'
+        echo ':IIAB-FORWARD - [0:0]'
+        echo '-A INPUT -j IIAB-INPUT'
+        echo '-A FORWARD -j IIAB-FORWARD'
+        $IPTABLES -S IIAB-INPUT | sed -n '/^-A /p'
+        $IPTABLES -S IIAB-FORWARD | sed -n '/^-A /p'
+        echo 'COMMIT'
+        echo '*nat'
+        echo ':PREROUTING ACCEPT [0:0]'
+        echo ':INPUT ACCEPT [0:0]'
+        echo ':OUTPUT ACCEPT [0:0]'
+        echo ':POSTROUTING ACCEPT [0:0]'
+        echo ':IIAB-PREROUTING - [0:0]'
+        echo ':IIAB-POSTROUTING - [0:0]'
+        echo '-A PREROUTING -j IIAB-PREROUTING'
+        echo '-A POSTROUTING -j IIAB-POSTROUTING'
+        $IPTABLES -t nat -S IIAB-PREROUTING | sed -n '/^-A /p'
+        $IPTABLES -t nat -S IIAB-POSTROUTING | sed -n '/^-A /p'
+        echo 'COMMIT'
+    } > "$IIAB_RULES"
+    chmod 0644 "$IIAB_RULES"
+    mv "$IIAB_RULES" /etc/iptables/rules.v4
+    trap - EXIT
 fi
 
 exit 0
