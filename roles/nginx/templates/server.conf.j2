@@ -2,10 +2,10 @@ server {
     root {{ doc_root }};
     # The configured hostname is assigned to the machine by the 0-init role.
     # Use it literally and deduplicate aliases so nginx never sees a duplicate
-    # name when configured values overlap. '$hostname' is nginx's special name
-    # for the machine hostname as read when nginx starts.  Adding it next to a
-    # literal copy of the same name makes nginx log "conflicting server name",
-    # so only add it when the runtime hostname is not already covered.
+    # name when configured values overlap.  ansible_hostname is the hostname
+    # Ansible observed when it gathered facts; include it so a host renamed
+    # outside IIAB still matches, and let | unique drop it when it duplicates
+    # a literal above.
     #
     # When the captive portal is enabled, an external IPv4 literal such as
     # http://1.1.1.1 can reach nginx through the port-80 DNAT with its Host
@@ -15,11 +15,7 @@ server {
     # WAN, loopback, and DHCP addresses still reach IIAB.
 {% set portal_enabled = captiveportal_enabled | default(false) | bool %}
 {% set local_ipv4 = ansible_all_ipv4_addresses | default([], true) %}
-{% set server_names = [iiab_hostname, iiab_fqdn, iiab_hostname ~ '.local', lan_ip, '127.0.0.1', 'box', 'box.lan', 'box.local', 'localhost'] | unique | list %}
-{% set runtime_hostname = ansible_hostname | default(iiab_hostname) %}
-{% if runtime_hostname not in server_names %}
-{% set server_names = (server_names + ['$hostname']) | unique | list %}
-{% endif %}
+{% set server_names = [iiab_hostname, ansible_hostname | default(iiab_hostname), iiab_fqdn, iiab_hostname ~ '.local', lan_ip, '127.0.0.1', 'box', 'box.lan', 'box.local', 'localhost'] | unique | list %}
 {% if portal_enabled %}
 {% set server_names = (server_names + local_ipv4) | unique | list %}
     server_name {{ server_names | join(' ') }};
