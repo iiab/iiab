@@ -171,9 +171,17 @@ $IPTABLES -P FORWARD DROP
 
 # Flush the old in-place IIAB rules once, so they do not stack on top of the
 # IIAB chains.  This is the only run that touches rules owned by other tools.
+# Flush only the built-in chains: a bare 'iptables -F' also empties
+# user-defined chains such as Docker's DOCKER-USER, leaving them as empty
+# shells.  Their jumps go away regardless; keeping the chain contents lets the
+# owning tool restore itself by re-adding one jump.
 if [ ! -e "$IIAB_LEGACY_RULES_CLEARED" ]; then
-    $IPTABLES -F
-    $IPTABLES -t nat -F
+    for chain in INPUT FORWARD OUTPUT; do
+        $IPTABLES -F "$chain"
+    done
+    for chain in PREROUTING INPUT OUTPUT POSTROUTING; do
+        $IPTABLES -t nat -F "$chain"
+    done
     touch "$IIAB_LEGACY_RULES_CLEARED"
 fi
 
