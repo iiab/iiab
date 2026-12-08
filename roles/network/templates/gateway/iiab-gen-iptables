@@ -95,6 +95,35 @@ is_true() {
     esac
 }
 
+# Tailscale's WireGuard listener port. The live socket is authoritative:
+# randomizeClientPort can choose a port other than the packaged default.
+# When tailscaled is not running, fall back to the daemon configuration.
+tailscale_wg_port() {
+    local port
+    if command -v ss >/dev/null 2>&1; then
+        port=$(ss -ulpnH 2>/dev/null |
+            awk '/tailscaled/ { n = split($4, a, ":"); print a[n] }' |
+            sort -nu | head -n 1)
+        if [ -n "$port" ]; then
+            echo "$port"
+            return 0
+        fi
+    fi
+    if [ -r /etc/default/tailscaled ]; then
+        port=$(sed -n 's/.*--port=\([0-9][0-9]*\).*/\1/p' /etc/default/tailscaled | tail -n 1)
+        if [ -n "$port" ]; then
+            echo "$port"
+            return 0
+        fi
+        port=$(sed -n 's/^PORT="\{0,1\}\([0-9][0-9]*\)"\{0,1\}.*/\1/p' /etc/default/tailscaled | tail -n 1)
+        if [ -n "$port" ]; then
+            echo "$port"
+            return 0
+        fi
+    fi
+    echo 41641
+}
+
 # A Captive Portal variable that cannot be found must not silently look like
 # "False": that would disable the portal, or its DNS diversion, without any
 # indication of the misconfiguration.
@@ -309,6 +338,16 @@ if [ "$wan" != "none" ]; then
         fi
         # Don't forward from the outside to the inside
         $IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
+    fi
+
+    # Tailscale's WireGuard listener. Use the port tailscaled is actually
+    # bound to (or the configured one if it is not running), so
+    # randomizeClientPort and custom --port settings stay reachable. Allow it
+    # whenever the client is installed so direct connections stay possible
+    # instead of always falling back to DERP relays.
+    if command -v tailscale >/dev/null 2>&1; then
+        $IPTABLES -A IIAB-INPUT -i $wan -p udp --dport "$(tailscale_wg_port)" \
+            -m conntrack --ctstate NEW -j ACCEPT
     fi
 
     # 5 = "all but databases"
