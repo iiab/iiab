@@ -396,40 +396,11 @@ if is_true "$squid_enabled" && [ "$lan" != "none" ]; then     # Direct from defa
         -j DNAT --to-destination "$lan_ip:3128"
 fi
 
-# Persist only the IIAB chains, when netfilter-persistent was already in use.
-# Saving the whole ruleset would also capture Tailscale's, Docker's, etc.
-# chains; netfilter-persistent restores this file at boot.
-if command -v netfilter-persistent >/dev/null 2>&1 && [ -d /etc/iptables ]; then
-    IIAB_RULES=$(mktemp /etc/iptables/rules.v4.XXXXXX)
-    trap 'rm -f "$IIAB_RULES"' EXIT
-    {
-        echo '*filter'
-        echo ':INPUT ACCEPT [0:0]'
-        echo ':FORWARD DROP [0:0]'
-        echo ':OUTPUT ACCEPT [0:0]'
-        echo ':IIAB-INPUT - [0:0]'
-        echo ':IIAB-FORWARD - [0:0]'
-        echo '-A INPUT -j IIAB-INPUT'
-        echo '-A FORWARD -j IIAB-FORWARD'
-        $IPTABLES -S IIAB-INPUT | sed -n '/^-A /p'
-        $IPTABLES -S IIAB-FORWARD | sed -n '/^-A /p'
-        echo 'COMMIT'
-        echo '*nat'
-        echo ':PREROUTING ACCEPT [0:0]'
-        echo ':INPUT ACCEPT [0:0]'
-        echo ':OUTPUT ACCEPT [0:0]'
-        echo ':POSTROUTING ACCEPT [0:0]'
-        echo ':IIAB-PREROUTING - [0:0]'
-        echo ':IIAB-POSTROUTING - [0:0]'
-        echo '-A PREROUTING -j IIAB-PREROUTING'
-        echo '-A POSTROUTING -j IIAB-POSTROUTING'
-        $IPTABLES -t nat -S IIAB-PREROUTING | sed -n '/^-A /p'
-        $IPTABLES -t nat -S IIAB-POSTROUTING | sed -n '/^-A /p'
-        echo 'COMMIT'
-    } > "$IIAB_RULES"
-    chmod 0644 "$IIAB_RULES"
-    mv "$IIAB_RULES" /etc/iptables/rules.v4
-    trap - EXIT
+# Persist the whole live ruleset when netfilter-persistent is installed.
+# This keeps the IIAB jumps (already first in their built-in chains), the
+# IIAB chain contents, and other tools' rules such as Docker's and ufw's.
+if command -v netfilter-persistent >/dev/null 2>&1; then
+    netfilter-persistent save
 fi
 
 exit 0
