@@ -203,8 +203,8 @@ def get_new_extract_paths(extract_name):
                 # does not start it again (if the server still has that date).
                 # Newest first: an unfinished download of the current date is
                 # never left for an older one.
-                # TODO: with another rectangle, pmtiles starts again, but with
-                # the old date. The .resume journal has no rectangle to compare.
+                # TODO: with another rectangle, pmtiles starts again, but with the
+                # old date. The .resume journal keeps track of the last rectangle used.
                 for partial in sorted(TMP_DIR.glob(f"{region_extract_type}.*.full-region.{extract_name}.pmtiles"), reverse=True):
                     old_date = partial.name.split('.')[1]
                     if old_date == date:
@@ -433,7 +433,8 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
         if proc is not None:
             proc.send_signal(signum)
     # The handlers come first, so that no signal is lost while pmtiles starts
-    handlers = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+    # `signal.signal` returns the previous handler for that signal, so here we set new signals while holding on to the originals
+    original_handlers = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         proc = subprocess.Popen(cmd, stdout=pipe, stderr=pipe, text=True)
         # A signal that came before pmtiles started (pmtiles ignores a second one)
@@ -441,7 +442,8 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
             proc.send_signal(signals[0])
         stdout, _ = proc.communicate()
     finally:
-        for sig, handler in handlers.items():
+        # Put the original handlers back in place
+        for sig, handler in original_handlers.items():
             signal.signal(sig, handler)
     return (signals[0] if signals else None), proc.returncode, stdout
 
