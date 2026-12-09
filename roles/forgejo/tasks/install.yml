@@ -12,19 +12,34 @@
 - name: Resolve the latest Forgejo release (when forgejo_version == 'latest')
   when: forgejo_version == 'latest'
   block:
-    - name: Query Codeberg for the latest Forgejo release
+    - name: Query the Forgejo release APIs for the latest release
       uri:
-        url: "{{ forgejo_releases_api }}"
+        url: "{{ item }}"
         return_content: true
         timeout: "{{ download_timeout }}"
-      register: forgejo_latest
-      until: forgejo_latest is succeeded
+      register: forgejo_releases
+      until: forgejo_releases.status | default(0) == 200 and forgejo_releases.json.tag_name is defined
       retries: "{{ forgejo_releases_api_retries }}"
       delay: "{{ forgejo_releases_api_delay }}"
+      failed_when: false
+      loop: "{{ forgejo_releases_apis }}"
+      loop_control:
+        label: "{{ item }}"
 
-    - name: Set forgejo_version from the latest release tag
+    - name: Fail if no Forgejo release API returned a release tag
+      fail:
+        msg: >-
+          Could not resolve the latest Forgejo release from any of
+          {{ forgejo_releases_apis | join(', ') }}.
+          Pin forgejo_version in local_vars.yml, or try again later.
+      when: forgejo_releases.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | selectattr('json', 'defined') | selectattr('json.tag_name', 'defined') | list | length == 0
+
+    - name: Set forgejo_version and download base from the first release API that responded
       set_fact:
-        forgejo_version: "{{ forgejo_latest.json.tag_name | regex_replace('^v', '') }}"
+        forgejo_version: "{{ forgejo_release.json.tag_name | regex_replace('^v', '') }}"
+        forgejo_download_base: "{{ forgejo_release.json.html_url | regex_replace('/releases/tag/', '/releases/download/') }}"
+      vars:
+        forgejo_release: "{{ forgejo_releases.results | selectattr('status', 'defined') | selectattr('status', 'equalto', 200) | selectattr('json', 'defined') | selectattr('json.tag_name', 'defined') | list | first }}"
 
 # Validate the final version (resolved from the API, or pinned in local_vars) unconditionally.
 # A conditional assert *inside* the block above would be skipped once set_fact flips
@@ -33,7 +48,7 @@
   assert:
     that:
       - forgejo_version is match('^[0-9]+\.[0-9]+\.[0-9]+$')
-    fail_msg: "forgejo_version='{{ forgejo_version }}' is not a valid X.Y.Z Forgejo release (resolved from {{ forgejo_releases_api }}, or pinned in local_vars.yml)."
+    fail_msg: "forgejo_version='{{ forgejo_version }}' is not a valid X.Y.Z Forgejo release (resolved from {{ forgejo_releases_apis | join(', ') }}, or pinned in local_vars.yml)."
     quiet: true
 
 - name: Record (initial) disk space used
@@ -150,7 +165,7 @@
   when: forgejo_iset_suffix == "unknown"
 
 - name: Download Forgejo binary {{ forgejo_download_url }} to {{ forgejo_install_path }} (0775, ~100 MB, SLOW)
-  get_url:
+  get_curl:
     url: "{{ forgejo_download_url }}"
     dest: "{{ forgejo_install_path }}"    # /library/forgejo/bin/forgejo-<ver>
     mode: "0775"
