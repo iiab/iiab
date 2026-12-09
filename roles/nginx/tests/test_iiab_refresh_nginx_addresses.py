@@ -85,6 +85,9 @@ exit 0
         bindir / "systemctl",
         """#!/bin/bash
 echo "$*" >> "$SYSTEMCTL_LOG"
+if [ "$1" = "is-active" ]; then
+    [ "${NGINX_ACTIVE:-1}" = "1" ] || exit 3
+fi
 exit 0
 """,
     )
@@ -153,7 +156,15 @@ def test_reload_checks_the_config_then_reloads_nginx(nginx_env):
 
     assert result.returncode == 0, result.stderr
     assert _read(nginx_env["nginx_log"]) == "-t\n"
-    assert _read(nginx_env["systemctl_log"]) == "reload nginx\n"
+    assert _read(nginx_env["systemctl_log"]) == "is-active --quiet nginx\nreload nginx\n"
+
+
+def test_inactive_nginx_is_not_reloaded(nginx_env):
+    result = _run(nginx_env, NGINX_ACTIVE="0")
+
+    assert result.returncode == 0, result.stderr
+    assert _read(nginx_env["systemctl_log"]) == "is-active --quiet nginx\n"
+    assert "nginx is not active" in result.stderr
 
 
 def test_unchanged_addresses_do_not_reload_nginx(nginx_env):
