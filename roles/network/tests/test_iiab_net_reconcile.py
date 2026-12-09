@@ -53,6 +53,16 @@ exit "${GEN_STATUS:-0}"
 """,
     )
 
+    iptables_log = tmp_path / "iptables.log"
+    _write_script(
+        bindir / "iptables",
+        """#!/bin/bash
+echo "$*" >> "$IPTABLES_LOG"
+[ "${IPTABLES_PRESENT:-0}" = "1" ] || exit 1
+exit 0
+""",
+    )
+
     refresh_log = tmp_path / "refresh.log"
     _write_script(
         bindir / "iiab-refresh-nginx-addresses",
@@ -75,11 +85,13 @@ exit "${REFRESH_STATUS:-0}"
             "PATH": f"{bindir}:{env['PATH']}",
             "IIAB_ENV_FILE": str(env_file),
             "IIAB_GEN_IPTABLES": str(bindir / "iiab-gen-iptables"),
+            "IIAB_IPTABLES": str(bindir / "iptables"),
             "IIAB_REFRESH_NGINX_ADDRESSES": str(
                 bindir / "iiab-refresh-nginx-addresses"
             ),
             "IP_LOG": str(ip_log),
             "GEN_LOG": str(gen_log),
+            "IPTABLES_LOG": str(iptables_log),
             "REFRESH_LOG": str(refresh_log),
         }
     )
@@ -88,6 +100,7 @@ exit "${REFRESH_STATUS:-0}"
         "env_file": env_file,
         "ip_log": ip_log,
         "gen_log": gen_log,
+        "iptables_log": iptables_log,
         "refresh_log": refresh_log,
         "tmp": tmp_path,
     }
@@ -119,6 +132,21 @@ def test_runs_the_firewall_and_nginx_generators(reconcile_env):
     assert result.returncode == 0, result.stderr
     assert _read(reconcile_env["gen_log"]) == "ran\n"
     assert _read(reconcile_env["refresh_log"]) == "ran\n"
+
+
+def test_present_firewall_is_not_regenerated(reconcile_env):
+    result = _run(reconcile_env, IPTABLES_PRESENT="1")
+
+    assert result.returncode == 0, result.stderr
+    assert _read(reconcile_env["gen_log"]) == ""
+    assert _read(reconcile_env["refresh_log"]) == "ran\n"
+
+
+def test_firewall_generator_failure_is_reported(reconcile_env):
+    result = _run(reconcile_env, GEN_STATUS="1")
+
+    assert result.returncode != 0
+    assert "iiab-gen-iptables failed" in result.stderr
 
 
 def test_missing_recorded_lan_device_stops_before_generating(reconcile_env):

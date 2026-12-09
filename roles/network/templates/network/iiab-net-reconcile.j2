@@ -19,6 +19,7 @@ set -u
 
 ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
 GEN_IPTABLES=${IIAB_GEN_IPTABLES:-/usr/bin/iiab-gen-iptables}
+IPTABLES=${IIAB_IPTABLES:-iptables}
 REFRESH_NGINX=${IIAB_REFRESH_NGINX_ADDRESSES:-/usr/local/sbin/iiab-refresh-nginx-addresses}
 
 case "${1:-}" in
@@ -61,8 +62,23 @@ if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
 
+# The firewall embeds device names, not DHCP addresses, and is persisted by
+# netfilter-persistent. Reinstalling it on every DHCP lease would rewrite the
+# SD card and replace the live ruleset for no reason, so only regenerate when
+# the IIAB chains are actually missing (boot without the persisted rules, a
+# flush by another tool, or a failed earlier run).
+firewall_present() {
+    "$IPTABLES" -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null &&
+        "$IPTABLES" -C INPUT -j IIAB-INPUT 2>/dev/null
+}
+
 if [ -x "$GEN_IPTABLES" ]; then
-    "$GEN_IPTABLES"
+    if firewall_present; then
+        log "firewall already present; not regenerating"
+    elif ! "$GEN_IPTABLES"; then
+        log "$GEN_IPTABLES failed"
+        status=1
+    fi
 else
     log "$GEN_IPTABLES not installed; skipping the firewall"
 fi
