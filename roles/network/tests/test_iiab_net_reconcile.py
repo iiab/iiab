@@ -1,0 +1,172 @@
+"""Fixture-driven tests for the IIAB network reconcile script.
+
+The script reads /etc/iiab/iiab.env and then runs the firewall generator and
+the NGINX address refresh. These tests point it at temporary env files and
+executable stubs, so no live interfaces, firewall or services are touched.
+
+Run with: python3 -m pytest roles/network/tests/test_iiab_net_reconcile.py
+"""
+
+import os
+import shutil
+import stat
+import subprocess
+from pathlib import Path
+
+import jinja2
+import pytest
+
+ROLE = Path(__file__).resolve().parents[1]
+SCRIPT = ROLE / "templates" / "network" / "iiab-net-reconcile.j2"
+SERVICE = ROLE / "templates" / "network" / "iiab-net-reconcile.service.j2"
+BASH = shutil.which("bash")
+
+
+def _write_script(path, body):
+    path.write_text(body)
+    path.chmod(path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+
+
+@pytest.fixture()
+def reconcile_env(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+
+    ip_log = tmp_path / "ip.log"
+    _write_script(
+        bindir / "ip",
+        """#!/bin/bash
+echo "$*" >> "$IP_LOG"
+if [ -n "${IP_MISSING:-}" ] && [[ "$*" == *"$IP_MISSING"* ]]; then
+    exit 1
+fi
+exit 0
+""",
+    )
+
+    gen_log = tmp_path / "gen.log"
+    _write_script(
+        bindir / "iiab-gen-iptables",
+        """#!/bin/bash
+echo ran >> "$GEN_LOG"
+exit "${GEN_STATUS:-0}"
+""",
+    )
+
+    refresh_log = tmp_path / "refresh.log"
+    _write_script(
+        bindir / "iiab-refresh-nginx-addresses",
+        """#!/bin/bash
+echo ran >> "$REFRESH_LOG"
+exit "${REFRESH_STATUS:-0}"
+""",
+    )
+
+    env_file = tmp_path / "iiab.env"
+    env_file.write_text(
+        "IIAB_LAN_DEVICE=br0\n"
+        "IIAB_WAN_DEVICE=eth0\n"
+        "IIAB_GATEWAY_ENABLED=False\n"
+    )
+
+    env = os.environ.copy()
+    env.update(
+        {
+            "PATH": f"{bindir}:{env['PATH']}",
+            "IIAB_ENV_FILE": str(env_file),
+            "IIAB_GEN_IPTABLES": str(bindir / "iiab-gen-iptables"),
+            "IIAB_REFRESH_NGINX_ADDRESSES": str(
+                bindir / "iiab-refresh-nginx-addresses"
+            ),
+            "IP_LOG": str(ip_log),
+            "GEN_LOG": str(gen_log),
+            "REFRESH_LOG": str(refresh_log),
+        }
+    )
+    return {
+        "env": env,
+        "env_file": env_file,
+        "ip_log": ip_log,
+        "gen_log": gen_log,
+        "refresh_log": refresh_log,
+        "tmp": tmp_path,
+    }
+
+
+def _run(reconcile_env, **env_overrides):
+    env = reconcile_env["env"] | env_overrides
+    return subprocess.run(
+        [BASH, str(SCRIPT)],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def _read(path):
+    return path.read_text() if path.exists() else ""
+
+
+def test_scripts_render_as_ansible_jinja_templates():
+    jinja2.Template(SCRIPT.read_text()).render()
+    jinja2.Template(SERVICE.read_text()).render()
+
+
+def test_runs_the_firewall_and_nginx_generators(reconcile_env):
+    result = _run(reconcile_env)
+
+    assert result.returncode == 0, result.stderr
+    assert _read(reconcile_env["gen_log"]) == "ran\n"
+    assert _read(reconcile_env["refresh_log"]) == "ran\n"
+
+
+def test_missing_recorded_lan_device_stops_before_generating(reconcile_env):
+    result = _run(reconcile_env, IP_MISSING="br0")
+
+    assert result.returncode != 0
+    assert "LAN device 'br0' is not present" in result.stderr
+    assert "iiab-network" in result.stderr
+    assert _read(reconcile_env["gen_log"]) == ""
+    assert _read(reconcile_env["refresh_log"]) == ""
+
+
+def test_none_devices_are_not_probed(reconcile_env):
+    reconcile_env["env_file"].write_text(
+        "IIAB_LAN_DEVICE=none\n"
+        "IIAB_WAN_DEVICE=none\n"
+        "IIAB_GATEWAY_ENABLED=False\n"
+    )
+
+    result = _run(reconcile_env)
+
+    assert result.returncode == 0, result.stderr
+    assert "none" not in _read(reconcile_env["ip_log"])
+    assert _read(reconcile_env["gen_log"]) == "ran\n"
+
+
+def test_missing_generators_are_skipped(reconcile_env):
+    result = _run(
+        reconcile_env,
+        IIAB_GEN_IPTABLES=str(reconcile_env["tmp"] / "no-gen"),
+        IIAB_REFRESH_NGINX_ADDRESSES=str(reconcile_env["tmp"] / "no-refresh"),
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "skipping the firewall" in result.stderr
+    assert "skipping the NGINX address aliases" in result.stderr
+
+
+def test_nginx_refresh_failure_is_reported(reconcile_env):
+    result = _run(reconcile_env, REFRESH_STATUS="1")
+
+    assert result.returncode != 0
+    assert "iiab-refresh-nginx-addresses failed" in result.stderr
+    assert _read(reconcile_env["gen_log"]) == "ran\n"
+
+
+def test_missing_env_file_points_at_iiab_network(reconcile_env):
+    result = _run(reconcile_env, IIAB_ENV_FILE=str(reconcile_env["tmp"] / "gone"))
+
+    assert result.returncode != 0
+    assert "run './iiab-network'" in result.stderr

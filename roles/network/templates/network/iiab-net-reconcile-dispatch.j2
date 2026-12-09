@@ -1,0 +1,28 @@
+#!/bin/sh
+#
+# Restart IIAB's network reconcile service after a link comes up or a DHCP
+# lease changes. Installed for NetworkManager, networkd-dispatcher and dhcpcd,
+# which pass the interface and event in different ways:
+#
+#   NetworkManager:         $1 = interface, $2 = action
+#   networkd-dispatcher:    $IFACE, $STATE
+#   dhcpcd:                 $interface, $reason
+#
+# Do the work in the oneshot service, not in the dispatcher: iptables and NGINX
+# reloads can take longer than dispatchers should block their own event loop.
+
+[ -r /etc/iiab/iiab.env ] || exit 0
+# shellcheck disable=SC1091
+. /etc/iiab/iiab.env
+
+iface=${1:-${IFACE:-${interface:-}}}
+action=${2:-${STATE:-${reason:-}}}
+
+case "$action" in
+    up|dhcp4-change|routable|BOUND|RENEW|REBIND|CARRIER|STATIC) ;;
+    *) exit 0 ;;
+esac
+
+[ "$iface" = "${IIAB_WAN_DEVICE:-none}" ] || [ "$iface" = "${IIAB_LAN_DEVICE:-none}" ] || exit 0
+
+exec /bin/systemctl --no-block restart iiab-net-reconcile.service
