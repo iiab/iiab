@@ -1,6 +1,6 @@
 """Fixture-driven tests for the generated IIAB firewall script.
 
-The script normally reads /etc and drives /sbin/iptables directly.  These
+The script normally reads /etc and drives iptables directly.  These
 tests point it at temporary files and logging iptables stubs through the
 overrides the script exposes, so no live firewall state is touched.
 
@@ -8,6 +8,7 @@ Run with: python3 -m pytest roles/network/tests/test_iiab_gen_iptables.py
 """
 
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -93,10 +94,6 @@ def firewall_env(tmp_path):
     _write_script(
         bindir / "iptables",
         """#!/bin/bash
-printf '%s\\n' "$*" >> "$IPTABLES_LOG"
-if [ -n "${IPTABLES_FAIL_ON:-}" ] && [[ "$*" == *"$IPTABLES_FAIL_ON"* ]]; then
-    exit 1
-fi
 case " $* " in
     *" -C "*) exit 1 ;;
 esac
@@ -104,17 +101,14 @@ exit 0
 """,
     )
     _write_script(
-        bindir / "iptables-save",
-        """#!/bin/bash
-printf '*filter\\nCOMMIT\\n'
-""",
-    )
-    _write_script(
         bindir / "iptables-restore",
         """#!/bin/bash
-printf 'args: %s\\n' "$*" >> "$IPTABLES_RESTORE_LOG"
-if [ -n "${3:-}" ] && [ -f "$3" ]; then
-    cat "$3" >> "$IPTABLES_RESTORE_LOG"
+for arg in "$@"; do
+    if [ -f "$arg" ]; then cat "$arg" >> "$IPTABLES_RESTORE_LOG"; fi
+done
+if [ -n "${IPTABLES_RESTORE_FAIL:-}" ]; then
+    echo "iptables-restore: rejected ruleset" >&2
+    exit 1
 fi
 exit 0
 """,
@@ -131,14 +125,12 @@ exit 0
         "IIAB_GATEWAY_ENABLED=False\n"
     )
 
-    iptables_log = tmp_path / "iptables.log"
     restore_log = tmp_path / "iptables-restore.log"
     env = os.environ.copy()
     env.update(
         {
             "PATH": str(bindir),
             "IIAB_IPTABLES": str(bindir / "iptables"),
-            "IIAB_IPTABLES_SAVE": str(bindir / "iptables-save"),
             "IIAB_IPTABLES_RESTORE": str(bindir / "iptables-restore"),
             "IIAB_ENV_FILE": str(iiab_env),
             "IIAB_DEFAULT_VARS": str(default_vars),
@@ -146,11 +138,10 @@ exit 0
             "IIAB_LEGACY_RULES_CLEARED": str(tmp_path / "legacy-cleared"),
             "CAPTIVEPORTAL_DNSMASQ": str(tmp_path / "captiveportal-dnsmasq"),
             "CAPTURE_DNSMASQ": str(tmp_path / "capture-dnsmasq"),
-            "IPTABLES_LOG": str(iptables_log),
             "IPTABLES_RESTORE_LOG": str(restore_log),
         }
     )
-    return {"env": env, "iptables": iptables_log, "restore": restore_log, "tmp": tmp_path}
+    return {"env": env, "restore": restore_log, "tmp": tmp_path}
 
 
 def _run(firewall_env, **env_overrides):
@@ -168,22 +159,102 @@ def _read(path):
     return path.read_text() if path.exists() else ""
 
 
-def test_lan_to_lan_rule_is_skipped_when_lan_is_none(firewall_env):
-    result = _run(firewall_env, IIAB_ENV_FILE=_env_file_with_lan(firewall_env, "none"))
+def test_no_rule_references_the_none_device_when_lan_is_none(firewall_env):
+    result = _run(firewall_env, IIAB_ENV_FILE=_env_file(firewall_env, lan="none"))
 
     assert result.returncode == 0, result.stderr
-    rules = _read(firewall_env["iptables"]).splitlines()
-    assert not any("-A IIAB-FORWARD -i none -o none" in rule for rule in rules)
+    rules = _read(firewall_env["restore"]).splitlines()
+    assert not any("-i none" in rule or "-o none" in rule for rule in rules)
 
 
-def test_failed_rebuild_restores_the_previous_ruleset(firewall_env):
-    result = _run(firewall_env, IPTABLES_FAIL_ON="--dport 3306")
+@pytest.mark.parametrize(
+    ("level", "expected", "forbidden"),
+    [
+        ("3", "--dport 8081", "--dport 445"),
+        ("4", "--dport 445", None),
+        ("5", None, None),
+    ],
+)
+def test_ports_externally_visible_levels(firewall_env, level, expected, forbidden):
+    _set_local_vars(firewall_env, ports_externally_visible=level)
+
+    result = _run(firewall_env)
+
+    assert result.returncode == 0, result.stderr
+    applied = _read(firewall_env["restore"])
+    if expected:
+        assert expected in applied
+    if forbidden:
+        assert forbidden not in applied
+    # Level 5 is "all but databases": only levels below it add the final drop.
+    assert bool(_wan_drop(applied)) is (level != "5")
+    input_rules = [
+        line for line in applied.splitlines() if line.startswith("-A IIAB-INPUT ")
+    ]
+    if level != "5":
+        # First match wins: nothing may follow the WAN drop.
+        assert input_rules[-1] == _wan_drop(applied)[0]
+
+
+@pytest.mark.parametrize(
+    ("gateway", "block_dns", "expect_dns_divert"),
+    [
+        ("False", "False", True),
+        ("True", "False", False),
+        ("True", "True", True),
+    ],
+)
+def test_client_dns_redirect_conditions(
+    firewall_env, gateway, block_dns, expect_dns_divert
+):
+    _set_local_vars(firewall_env, block_DNS=block_dns)
+
+    result = _run(firewall_env, IIAB_ENV_FILE=_env_file(firewall_env, gateway=gateway))
+
+    assert result.returncode == 0, result.stderr
+    applied = _read(firewall_env["restore"])
+    assert ("--comment client-dns-tcp" in applied) is expect_dns_divert
+
+
+def test_portal_redirect_is_inactive_when_gateway_provides_internet(firewall_env):
+    _set_local_vars(firewall_env, captiveportal_enabled="True")
+
+    result = _run(firewall_env, IIAB_ENV_FILE=_env_file(firewall_env, gateway="True"))
+
+    assert result.returncode == 0, result.stderr
+    assert "--comment portal-http" not in _read(firewall_env["restore"])
+
+
+def test_portal_redirect_is_active_offline(firewall_env):
+    _set_local_vars(firewall_env, captiveportal_enabled="True")
+
+    result = _run(firewall_env)
+
+    assert result.returncode == 0, result.stderr
+    assert "--comment portal-http" in _read(firewall_env["restore"])
+
+
+def test_ruleset_is_applied_in_one_restore(firewall_env):
+    result = _run(firewall_env)
+
+    assert result.returncode == 0, result.stderr
+    applied = _read(firewall_env["restore"])
+    assert applied.count("*filter") == 1
+    assert applied.count("*nat") == 1
+    assert ":IIAB-INPUT - [0:0]" in applied
+    assert ":IIAB-FORWARD - [0:0]" in applied
+
+
+def test_failed_restore_stops_before_persisting(firewall_env):
+    bindir = Path(firewall_env["env"]["PATH"])
+    marker = Path(firewall_env["tmp"]) / "persisted"
+    _write_script(bindir / "netfilter-persistent", f"#!/bin/bash\ntouch {marker}\n")
+
+    result = _run(firewall_env, IPTABLES_RESTORE_FAIL="1")
 
     assert result.returncode != 0
-    assert "restoring the previous ruleset" in result.stderr
-    restore = _read(firewall_env["restore"])
-    assert "-w 5" in restore
-    assert "COMMIT" in restore
+    assert "rejected ruleset" in result.stderr
+    assert not marker.exists()
 
 
 def test_persist_failure_does_not_roll_back_completed_firewall(firewall_env):
@@ -193,14 +264,28 @@ def test_persist_failure_does_not_roll_back_completed_firewall(firewall_env):
     result = _run(firewall_env)
 
     assert result.returncode != 0
-    assert _read(firewall_env["restore"]) == ""
+    assert _read(firewall_env["restore"]).count("*filter") == 1
 
 
-def _env_file_with_lan(firewall_env, lan):
-    path = Path(firewall_env["tmp"]) / f"iiab-{lan}.env"
+def _env_file(firewall_env, lan="br0", wan="eth0", gateway="False"):
+    path = Path(firewall_env["tmp"]) / f"iiab-{lan}-{wan}-{gateway}.env"
     path.write_text(
         f"IIAB_LAN_DEVICE={lan}\n"
-        "IIAB_WAN_DEVICE=eth0\n"
-        "IIAB_GATEWAY_ENABLED=False\n"
+        f"IIAB_WAN_DEVICE={wan}\n"
+        f"IIAB_GATEWAY_ENABLED={gateway}\n"
     )
     return path
+
+
+def _set_local_vars(firewall_env, **overrides):
+    path = Path(firewall_env["env"]["IIAB_LOCAL_VARS"])
+    path.write_text("".join(f"{key}: {value}\n" for key, value in overrides.items()))
+
+
+def _wan_drop(applied):
+    """The final WAN drop closes the WAN-side chain below level 5."""
+    return [
+        line
+        for line in applied.splitlines()
+        if re.search(r"-A IIAB-INPUT -i \S+ .*-j DROP", line)
+    ]
