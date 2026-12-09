@@ -169,7 +169,12 @@ def _read(path):
     return path.read_text() if path.exists() else ""
 
 
-def test_no_rule_references_the_none_device_when_lan_is_none(firewall_env):
+@pytest.mark.parametrize("squid_enabled", ["False", "True"])
+def test_no_rule_references_the_none_device_when_lan_is_none(
+    firewall_env, squid_enabled
+):
+    _set_local_vars(firewall_env, squid_enabled=squid_enabled)
+
     result = _run(firewall_env, IIAB_ENV_FILE=_env_file(firewall_env, lan="none"))
 
     assert result.returncode == 0, result.stderr
