@@ -37,6 +37,36 @@
     # - { src: 'ports.conf', dest: '/etc/{{ apache_service }}/ports.conf' }    # 2021-08-09: Restored from enable-or-disable.yml then moved to roles/pbx/tasks/apache.yml
     # - { src: 'iiab.conf.j2', dest: "{{ nginx_conf_dir }}/iiab.conf" }    # Moved into homepage.yml, invoked later by roles/www_options/tasks/main.yml (see below!)
 
+# server.conf includes this file when the captive portal is enabled. Write an
+# initial copy from Ansible facts so NGINX can start before the first live
+# refresh; iiab-refresh-nginx-addresses replaces it whenever the host's
+# addresses change (for example, after a WAN DHCP lease change).
+- name: Install /etc/nginx/iiab-local-addresses.conf from template
+  template:
+    src: iiab-local-addresses.conf.j2
+    dest: /etc/nginx/iiab-local-addresses.conf
+    mode: "0644"
+
+- name: Install /usr/local/sbin/iiab-refresh-nginx-addresses from template
+  template:
+    src: iiab-refresh-nginx-addresses.j2
+    dest: /usr/local/sbin/iiab-refresh-nginx-addresses
+    mode: "0755"
+
+- name: Create /etc/systemd/system/nginx.service.d
+  file:
+    path: /etc/systemd/system/nginx.service.d
+    state: directory
+    mode: "0755"
+  when: not is_proot
+
+- name: Refresh NGINX's server_name aliases from live addresses before it starts
+  template:
+    src: nginx.service.d/iiab-local-addresses.conf.j2
+    dest: /etc/systemd/system/nginx.service.d/iiab-local-addresses.conf
+    mode: "0644"
+  when: not is_proot
+
 - name: Enable & (Re)Start 'nginx' systemd service, if nginx_enabled
   systemd:
     name: nginx
