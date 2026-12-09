@@ -37,13 +37,21 @@ set -e
 
 # Wait briefly for the xtables lock instead of failing when another tool is
 # updating the ruleset at the same time.
-IPTABLES="/sbin/iptables -w 5"
+IPTABLES=${IIAB_IPTABLES:-"/sbin/iptables -w 5"}
+IPTABLES_SAVE=${IIAB_IPTABLES_SAVE:-/sbin/iptables-save}
+IPTABLES_RESTORE=${IIAB_IPTABLES_RESTORE:-/sbin/iptables-restore}
 IPTABLES_DATA=/etc/iptables.up.rules
+
+# Overridable so the rule generator can be exercised against fixture files
+# without touching the live system.
+IIAB_ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
+IIAB_DEFAULT_VARS=${IIAB_DEFAULT_VARS:-/opt/iiab/iiab/vars/default_vars.yml}
+IIAB_LOCAL_VARS=${IIAB_LOCAL_VARS:-/etc/iiab/local_vars.yml}
 
 # Old installs put every IIAB rule directly in the built-in chains.  The
 # marker makes the one-time cleanup that removes them run only once, so later
 # runs leave other tools' chains (Tailscale, Docker, ...) alone.
-IIAB_LEGACY_RULES_CLEARED=/etc/iiab/iptables-dedicated-chains
+IIAB_LEGACY_RULES_CLEARED=${IIAB_LEGACY_RULES_CLEARED:-/etc/iiab/iptables-dedicated-chains}
 
 # Create the chain if needed, then empty it.  The IIAB chains own every rule
 # this script generates.
@@ -79,8 +87,8 @@ ensure_jump() {
 # So: sed is used instead, to emulate Ansible's parsing of vars from .yml
 
 iiab_var_value() {
-    v1=$(grep "^$1:\s" /opt/iiab/iiab/vars/default_vars.yml | tail -1 | sed "s/^$1:\s\+//; s/#.*//; s/\s*$//; s/^\(['\"]\)\(.*\)\1$/\2/")
-    v2=$(grep "^$1:\s" /etc/iiab/local_vars.yml | tail -1 | sed "s/^$1:\s\+//; s/#.*//; s/\s*$//; s/^\(['\"]\)\(.*\)\1$/\2/")
+    v1=$(grep "^$1:\s" "$IIAB_DEFAULT_VARS" | tail -1 | sed "s/^$1:\s\+//; s/#.*//; s/\s*$//; s/^\(['\"]\)\(.*\)\1$/\2/")
+    v2=$(grep "^$1:\s" "$IIAB_LOCAL_VARS" | tail -1 | sed "s/^$1:\s\+//; s/#.*//; s/\s*$//; s/^\(['\"]\)\(.*\)\1$/\2/")
     [ "$v2" != "" ] && echo $v2 || echo $v1    # [ "$v2" ] ALSO WORKS
 }
 
@@ -130,17 +138,17 @@ tailscale_wg_port() {
 captiveportal_var_value() {
     value=$(iiab_var_value "$1")
     if [ -z "$value" ]; then
-        echo "WARNING: '$1' not found in /opt/iiab/iiab/vars/default_vars.yml or /etc/iiab/local_vars.yml" >&2
+        echo "WARNING: '$1' not found in $IIAB_DEFAULT_VARS or $IIAB_LOCAL_VARS" >&2
     fi
     echo "$value"
 }
 
-source /etc/iiab/iiab.env
+source "$IIAB_ENV_FILE"
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
 iiab_gateway_enabled=$IIAB_GATEWAY_ENABLED
 echo
-echo "Extracted 3 network vars from /etc/iiab/iiab.env :"
+echo "Extracted 3 network vars from $IIAB_ENV_FILE :"
 echo
 echo "lan: $lan"
 echo "wan: $wan"
@@ -198,6 +206,31 @@ elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 
     echo "EXITING: it must be in the range {0...5}"
     exit 1
 fi
+
+# Save the live ruleset before changing anything.  set -e aborts on a failed
+# rule (for example, an xtables lock timeout), and a half-built IIAB-INPUT
+# chain would be left without its final WAN DROP.  The ERR trap restores this
+# snapshot instead, so a failed run keeps the firewall that was already in
+# place rather than exposing services until the next successful run.
+FIREWALL_SNAPSHOT=$(mktemp)
+trap 'rm -f "$FIREWALL_SNAPSHOT"' EXIT
+if ! $IPTABLES_SAVE > "$FIREWALL_SNAPSHOT"; then
+    echo "ERROR: cannot read the current firewall rules; aborting" >&2
+    exit 1
+fi
+firewall_applied=0
+restore_firewall_snapshot() {
+    status=$?
+    trap - ERR
+    if [ "$firewall_applied" -eq 0 ]; then
+        echo "ERROR: firewall update failed; restoring the previous ruleset" >&2
+        if ! $IPTABLES_RESTORE -w 5 "$FIREWALL_SNAPSHOT"; then
+            echo "ERROR: could not restore $FIREWALL_SNAPSHOT; review the firewall by hand" >&2
+        fi
+    fi
+    exit "$status"
+}
+trap restore_firewall_snapshot ERR
 
 # Default-deny forwarding.  This is a policy, so it survives the one-time
 # legacy flush below and applies to any packet that no chain accepts.
@@ -405,8 +438,8 @@ fi
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
 # captiveportal role, so activate or remove its rendered dnsmasq fragment here.
-CAPTIVEPORTAL_DNSMASQ=/etc/iiab/captiveportal-dnsmasq
-CAPTURE_DNSMASQ=/etc/dnsmasq.d/capture
+CAPTIVEPORTAL_DNSMASQ=${CAPTIVEPORTAL_DNSMASQ:-/etc/iiab/captiveportal-dnsmasq}
+CAPTURE_DNSMASQ=${CAPTURE_DNSMASQ:-/etc/dnsmasq.d/capture}
 dnsmasq_changed=false
 if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] &&
     ! is_true "$iiab_gateway_enabled"; then
@@ -434,6 +467,10 @@ fi
 if is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
     $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to-destination $lan_ip:3128
 fi
+
+# The firewall is complete.  Failures from here on (dnsmasq activation or
+# netfilter-persistent) must not roll the working rules back.
+firewall_applied=1
 
 # Persist the whole live ruleset when netfilter-persistent is installed.
 # This keeps the IIAB jumps (already first in their built-in chains), the
