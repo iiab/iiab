@@ -14,6 +14,7 @@ import stat
 import subprocess
 from pathlib import Path
 
+import jinja2
 import pytest
 
 SCRIPT = (
@@ -23,6 +24,15 @@ SCRIPT = (
     / "iiab-gen-iptables"
 )
 BASH = shutil.which("bash")
+
+
+def test_renders_as_ansible_jinja_template():
+    """The roles install this script with Ansible's template module.
+
+    Jinja2 treats '{#' as a comment opener, so shell expansions such as
+    ${#array[@]} break the deployment here before the script ever runs.
+    """
+    jinja2.Template(SCRIPT.read_text()).render()
 
 VARS = {
     "lan_ip": "10.10.10.10",

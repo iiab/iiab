@@ -236,6 +236,13 @@ if [ "$wan" != "none" ]; then
             [0-5]:tcp|[0-5]:udp) ;;
             *) echo "ERROR: malformed WAN rule '$entry'" >&2; exit 1 ;;
         esac
+        # An empty variable collapses the fields, so a missing port looks like
+        # a rule with no comment.  Reject either before iptables-restore fails
+        # with a less specific error.
+        if [ -z "$port" ] || [ -z "$name" ]; then
+            echo "ERROR: malformed WAN rule '$entry'" >&2
+            exit 1
+        fi
         if [ "$ports_externally_visible" -ge "$level" ]; then
             allow_wan "$proto" "$port" "$name"
         fi
@@ -333,7 +340,12 @@ trap 'rm -f "$RULESET"' EXIT
     echo '*nat'
     echo ':IIAB-PREROUTING - [0:0]'
     echo ':IIAB-POSTROUTING - [0:0]'
-    [ "${#nat_rules[@]}" -gt 0 ] && printf '%s\n' "${nat_rules[@]}"
+    # Do not use the array-length expansion here: Ansible renders this file
+    # through Jinja2, where an opening brace followed by a hash starts a
+    # comment tag and fails the deployment.
+    if [ -n "${nat_rules[0]:-}" ]; then
+        printf '%s\n' "${nat_rules[@]}"
+    fi
     echo 'COMMIT'
 } > "$RULESET"
 
