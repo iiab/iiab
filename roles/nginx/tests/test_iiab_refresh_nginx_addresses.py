@@ -93,12 +93,15 @@ exit 0
     )
 
     output = tmp_path / "iiab-local-addresses.conf"
+    env_file = tmp_path / "iiab.env"
+    env_file.write_text("LAN_IP=10.10.10.10\n")
     env = os.environ.copy()
     env.update(
         {
             "PATH": str(bindir),
             "IP_OUTPUT": str(ip_output),
             "IIAB_NGINX_LOCAL_ADDRESSES_FILE": str(output),
+            "IIAB_ENV_FILE": str(env_file),
             "IIAB_NGINX_BIN": str(bindir / "nginx"),
             "IIAB_SYSTEMCTL_BIN": str(bindir / "systemctl"),
             "NGINX_LOG": str(nginx_log),
@@ -107,6 +110,7 @@ exit 0
     )
     return {
         "env": env,
+        "env_file": env_file,
         "output": output,
         "nginx_log": nginx_log,
         "systemctl_log": systemctl_log,
@@ -181,11 +185,21 @@ def test_unchanged_addresses_do_not_reload_nginx(nginx_env):
 
 def test_empty_addresses_write_no_server_name(nginx_env):
     nginx_env["ip_output"].write_text("")
+    nginx_env["env_file"].write_text("LAN_IP=\n")
 
     result = _run(nginx_env, "--no-reload")
 
     assert result.returncode == 0, result.stderr
     assert "server_name" not in _read(nginx_env["output"])
+
+
+def test_configured_lan_ip_survives_when_not_assigned(nginx_env):
+    nginx_env["ip_output"].write_text("")
+
+    result = _run(nginx_env, "--no-reload")
+
+    assert result.returncode == 0, result.stderr
+    assert "server_name 10.10.10.10;" in _read(nginx_env["output"])
 
 
 def test_failed_config_check_does_not_reload_nginx(nginx_env):

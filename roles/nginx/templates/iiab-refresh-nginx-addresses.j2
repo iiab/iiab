@@ -8,6 +8,7 @@
 # server, while the host's own addresses must still reach the IIAB menu.
 # Rendering those addresses once from Ansible facts leaves them stale after a
 # WAN DHCP lease change, so this script regenerates them from the live system.
+# The configured LAN_IP is kept even when its interface is temporarily down.
 #
 # Usage: iiab-refresh-nginx-addresses [--no-reload]
 #
@@ -17,6 +18,7 @@
 set -eu
 
 OUTPUT=${IIAB_NGINX_LOCAL_ADDRESSES_FILE:-/etc/nginx/iiab-local-addresses.conf}
+ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
 NGINX=${IIAB_NGINX_BIN:-nginx}
 SYSTEMCTL=${IIAB_SYSTEMCTL_BIN:-systemctl}
 RELOAD=true
@@ -34,9 +36,15 @@ for arg in "$@"; do
 done
 
 addresses=$(
-    ip -o -4 addr show scope global 2>/dev/null |
-        awk '{ split($4, address, "/"); print address[1] }' |
-        sort -u
+    {
+        if [ -r "$ENV_FILE" ]; then
+            # shellcheck disable=SC1090
+            . "$ENV_FILE"
+            [ -n "${LAN_IP:-}" ] && printf '%s\n' "$LAN_IP"
+        fi
+        ip -o -4 addr show scope global 2>/dev/null |
+            awk '{ split($4, address, "/"); print address[1] }'
+    } | sort -u
 )
 addresses=$(printf '%s\n' "$addresses" | sed '/^$/d' | tr '\n' ' ' | sed 's/ *$//')
 
