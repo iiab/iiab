@@ -225,7 +225,8 @@ def update_client_state(ip, mac, system, system_version):
             allow_until=0,
         )
     else:
-        state.update(os=system, os_version=system_version)
+        if system: # never replace a known OS with an unidentified probe
+            state.update(os=system, os_version=system_version)
         if mac: # never overwrite a known MAC with an unknown one
             state["mac"] = mac
 
@@ -634,8 +635,10 @@ def application (environ, start_response):
    state["last_seen"] = now
 
    system,system_version = parse_agent(agent)
-   if system != '':
-      update_client_state(ip, mac, system, system_version)
+   # Unrecognized user agents (Linux desktops, ChromeOS, plain probes) still
+   # need the MAC comparison: a different device that reuses this IP must not
+   # inherit a completed session whose own requests keep refreshing it.
+   update_client_state(ip, mac, system, system_version)
 
    # Start the unconditional allow timer on the first request so a client that
    # never opens the splash page still gets through. Do this after
