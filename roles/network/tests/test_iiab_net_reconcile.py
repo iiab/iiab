@@ -15,10 +15,13 @@ from pathlib import Path
 
 import jinja2
 import pytest
+import yaml
 
 ROLE = Path(__file__).resolve().parents[1]
 SCRIPT = ROLE / "templates" / "network" / "iiab-net-reconcile.j2"
 SERVICE = ROLE / "templates" / "network" / "iiab-net-reconcile.service.j2"
+DISPATCH = ROLE / "templates" / "network" / "iiab-net-reconcile-dispatch.j2"
+ENABLE_SERVICES = ROLE / "tasks" / "enable_services.yml"
 BASH = shutil.which("bash")
 
 
@@ -124,6 +127,40 @@ def _read(path):
 def test_scripts_render_as_ansible_jinja_templates():
     jinja2.Template(SCRIPT.read_text()).render()
     jinja2.Template(SERVICE.read_text()).render()
+    jinja2.Template(DISPATCH.read_text()).render()
+
+
+def test_reconcile_service_cannot_be_enabled_at_boot():
+    sections = [line.strip() for line in SERVICE.read_text().splitlines()]
+    assert "[Install]" not in sections
+
+    tasks = yaml.safe_load(ENABLE_SERVICES.read_text())
+    enabled_at_boot = [
+        task["systemd"]
+        for task in tasks
+        if isinstance(task, dict)
+        and isinstance(task.get("systemd"), dict)
+        and "iiab-net-reconcile" in task["systemd"].get("name", "")
+        and task["systemd"].get("enabled") is True
+    ]
+
+    assert not enabled_at_boot
+
+
+def test_reconcile_service_is_ordered_after_the_network_managers():
+    after = next(
+        line
+        for line in SERVICE.read_text().splitlines()
+        if line.startswith("After=")
+    )
+
+    for unit in (
+        "NetworkManager.service",
+        "systemd-networkd.service",
+        "dhcpcd.service",
+        "netfilter-persistent.service",
+    ):
+        assert unit in after
 
 
 def test_runs_the_firewall_and_nginx_generators(reconcile_env):
