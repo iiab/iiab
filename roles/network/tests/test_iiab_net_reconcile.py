@@ -149,14 +149,15 @@ def test_firewall_generator_failure_is_reported(reconcile_env):
     assert "iiab-gen-iptables failed" in result.stderr
 
 
-def test_missing_recorded_lan_device_stops_before_generating(reconcile_env):
+def test_missing_recorded_lan_device_skips_firewall_but_refreshes_nginx(reconcile_env):
     result = _run(reconcile_env, IP_MISSING="br0")
 
     assert result.returncode != 0
     assert "LAN device 'br0' is not present" in result.stderr
     assert "iiab-network" in result.stderr
+    assert "skipping the firewall" in result.stderr
     assert _read(reconcile_env["gen_log"]) == ""
-    assert _read(reconcile_env["refresh_log"]) == ""
+    assert _read(reconcile_env["refresh_log"]) == "ran\n"
 
 
 def test_none_devices_are_not_probed(reconcile_env):

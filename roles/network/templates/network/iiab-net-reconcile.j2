@@ -40,6 +40,7 @@ fi
 
 lan=${IIAB_LAN_DEVICE:-none}
 wan=${IIAB_WAN_DEVICE:-none}
+missing=0
 status=0
 
 check_device() {
@@ -53,26 +54,27 @@ check_device() {
     return 1
 }
 
-check_device LAN "$lan" || status=1
-check_device WAN "$wan" || status=1
+check_device LAN "$lan" || missing=1
+check_device WAN "$wan" || missing=1
 
-# Do not touch the firewall or NGINX aliases when the recorded device names no
-# longer match the hardware: the generated rules would name the wrong links.
-if [ "$status" -ne 0 ]; then
-    exit "$status"
-fi
-
-# The firewall embeds device names, not DHCP addresses, and is persisted by
-# netfilter-persistent. Reinstalling it on every DHCP lease would rewrite the
-# SD card and replace the live ruleset for no reason, so only regenerate when
-# the IIAB chains are actually missing (boot without the persisted rules, a
-# flush by another tool, or a failed earlier run).
 firewall_present() {
     "$IPTABLES" -w 5 -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null &&
         "$IPTABLES" -w 5 -C INPUT -j IIAB-INPUT 2>/dev/null
 }
 
-if [ -x "$GEN_IPTABLES" ]; then
+# Do not rewrite the firewall when the recorded device names no longer match
+# the hardware: the generated rules would name the wrong links. NGINX still
+# gets the addresses that are present plus the configured LAN_IP, so a boot
+# race does not leave its aliases stale.
+if [ "$missing" -ne 0 ]; then
+    log "skipping the firewall because the recorded devices do not match"
+    status=1
+elif [ -x "$GEN_IPTABLES" ]; then
+    # The firewall embeds device names, not DHCP addresses, and is persisted by
+    # netfilter-persistent. Reinstalling it on every DHCP lease would rewrite the
+    # SD card and replace the live ruleset for no reason, so only regenerate when
+    # the IIAB chains are actually missing (boot without the persisted rules, a
+    # flush by another tool, or a failed earlier run).
     if firewall_present; then
         log "firewall already present; not regenerating"
     elif ! "$GEN_IPTABLES"; then
