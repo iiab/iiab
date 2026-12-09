@@ -1,4 +1,4 @@
-- name: Generate UFW rule set
+- name: Generate UFW base rule set
   shell: |
     ufw enable
     # free access to IIAB and oneway access LAN to WAN
@@ -11,7 +11,7 @@
     {% endif %}
     ufw default allow outgoing on {{ iiab_wan_iface }}
     # Backwards compatible for un-upgraded local_vars files out in the wild.
-    {% if ports_externally_visible >= 1 %}
+    {% if ip6_open_ssh %}
     ufw allow in on {{ iiab_wan_iface }} to any port {{ sshd_port }} proto tcp
     {% endif %}
     # Backwards compatible for un-upgraded local_vars files out in the wild.
@@ -29,19 +29,23 @@
 #- name: If the above failed stop and give instructions
 #  when: ufw_shell != 0
 
+- name: Generate UFW open WAN rule set
+  include_tasks: ufw.yml
+  when: ports_externally_visible >= 3
+
 - name: Enable UFW
   community.general.ufw:
     state: reloaded
 
 # UFW does not provide '*nat table' support out of the box.
-# Lever that behavour to allow iiab-gen-iptables to all
-# iiab-gen-iptables to manipulate just the '*nat table'
-- name: Start iiab-gen-iptables.service
+# Lever that behavour to allow iiab-gen-iptables to
+# manipulate the '*nat table'
+- name: Enable and Restart iiab-gen-iptables.service
   systemd:
     name: iiab-gen-iptables.service
+    enabled: yes
     daemon_reload: yes
     state: restarted
-  when: captiveportal_enabled or iiab_gateway_enabled
 
 - name: Restart wpa_supplicant service
   systemd:
