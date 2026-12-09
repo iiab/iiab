@@ -183,6 +183,25 @@ def test_no_rule_references_the_none_device_when_lan_is_none(
 
 
 @pytest.mark.parametrize(
+    ("lan", "expect_forwarded"),
+    [("br0", True), ("none", False)],
+)
+def test_lan_to_lan_forwarding_follows_the_lan_device(
+    firewall_env, lan, expect_forwarded
+):
+    result = _run(firewall_env, IIAB_ENV_FILE=_env_file(firewall_env, lan=lan))
+
+    assert result.returncode == 0, result.stderr
+    applied = _read(firewall_env["restore"])
+    lan_to_lan = [
+        line
+        for line in applied.splitlines()
+        if line.startswith("-A IIAB-FORWARD ") and "-i br0 -o br0" in line
+    ]
+    assert bool(lan_to_lan) is expect_forwarded
+
+
+@pytest.mark.parametrize(
     ("level", "expected", "forbidden"),
     [
         ("3", "--dport 8081", "--dport 445"),
