@@ -32,6 +32,8 @@ Using It
 * With ``azuracast_provision: True`` (the default), the setup wizard is already done for you -- see `Field Deployment`_ below.  If you set ``azuracast_provision: False``, that console site will prompt you to complete AzuraCast's initial setup: user accounts, managing stations, radio streams, etc.
 * Finally, check out some `how-to videos <https://www.youtube.com/watch?v=b1Rxlu5P804>`_ to learn to manage your own radio station!
 
+To install AzuraCast without starting it, set ``azuracast_install: True`` and ``azuracast_enabled: False``.  The install completes, but the ``azuracast`` systemd service and its health-check timer stay stopped and disabled.  Set ``azuracast_enabled: True`` and re-run ``./runrole azuracast`` to start them (data and volumes are preserved).
+
 NOTE: When creating a station using AzuraCast's console, its default streaming ports for ``station`` and ``autodj`` need to be in the `port range 10000-10499 <https://github.com/iiab/iiab/wiki/IIAB-Networking#list-of-ports--services>`_ (ports 12080 and 12443 may also be required!)
 
 Field Deployment
