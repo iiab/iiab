@@ -1,0 +1,77 @@
+---
+# AzuraCast is a Docker Compose project, so systemd has no per-app unit.
+# The unit below is the service IIAB enables or disables: it starts the
+# containers with `docker compose up -d` and stops them with
+# `docker compose stop`.  Volumes are kept, so re-enabling is non-destructive.
+#
+# The unit is installed here, not in install.yml, so existing installs get it
+# when the role is re-run (install.yml only runs before `azuracast_installed`).
+
+- name: Install /etc/systemd/system/azuracast.service from template
+  template:
+    src: azuracast.service.j2
+    dest: /etc/systemd/system/azuracast.service
+    owner: root
+    group: root
+    mode: '0644'
+
+- name: Reload systemd manager configuration
+  systemd:
+    daemon_reload: yes
+
+
+- name: Enable AzuraCast
+  when: azuracast_enabled
+  block:
+
+    - name: Enable & start 'docker' for AzuraCast
+      systemd:
+        name: docker
+        enabled: yes
+        state: started
+
+    - name: Enable & (Re)Start 'azuracast' service
+      systemd:
+        name: azuracast
+        enabled: yes
+        state: restarted
+
+    - name: Enable & start the radio health-check timer
+      systemd:
+        name: iiab-radio-healthcheck.timer
+        enabled: yes
+        state: started
+
+    - name: Run the radio health check once
+      command: /usr/local/bin/iiab-radio-healthcheck
+      changed_when: false
+
+
+- name: Disable AzuraCast
+  when: not azuracast_enabled
+  block:
+
+    # Stop the timer before the service, so a health check cannot restart the
+    # containers between the two tasks.
+    - name: Disable & stop the radio health-check timer
+      systemd:
+        name: iiab-radio-healthcheck.timer
+        enabled: no
+        state: stopped
+
+    - name: Stop a running radio health check
+      systemd:
+        name: iiab-radio-healthcheck.service
+        state: stopped
+
+    - name: Disable & Stop 'azuracast' service
+      systemd:
+        name: azuracast
+        enabled: no
+        state: stopped
+
+    # On a fresh install docker.sh starts the containers before the unit
+    # exists, so systemd has nothing to stop.  Stop the project explicitly.
+    - name: Stop AzuraCast's Docker Compose project
+      command: /usr/local/bin/iiab-azuracast-compose stop
+      changed_when: false
