@@ -38,6 +38,7 @@ set -e
 # Wait briefly for the xtables lock instead of failing when another tool is
 # updating the ruleset at the same time.
 IPTABLES="/sbin/iptables -w 5"
+# netfilter-persistent saves the rule set to /etc/iptables/rules.v4
 IPTABLES_DATA=/etc/iptables.up.rules
 
 # Old installs put every IIAB rule directly in the built-in chains.  The
@@ -95,35 +96,6 @@ is_true() {
     esac
 }
 
-# Tailscale's WireGuard listener port. The live socket is authoritative:
-# randomizeClientPort can choose a port other than the packaged default.
-# When tailscaled is not running, fall back to the daemon configuration.
-tailscale_wg_port() {
-    local port
-    if command -v ss >/dev/null 2>&1; then
-        port=$(ss -ulpnH 2>/dev/null |
-            awk '/tailscaled/ { n = split($4, a, ":"); print a[n] }' |
-            sort -nu | head -n 1)
-        if [ -n "$port" ]; then
-            echo "$port"
-            return 0
-        fi
-    fi
-    if [ -r /etc/default/tailscaled ]; then
-        port=$(sed -n 's/.*--port=\([0-9][0-9]*\).*/\1/p' /etc/default/tailscaled | tail -n 1)
-        if [ -n "$port" ]; then
-            echo "$port"
-            return 0
-        fi
-        port=$(sed -n 's/^PORT="\{0,1\}\([0-9][0-9]*\)"\{0,1\}.*/\1/p' /etc/default/tailscaled | tail -n 1)
-        if [ -n "$port" ]; then
-            echo "$port"
-            return 0
-        fi
-    fi
-    echo 41641
-}
-
 # A Captive Portal variable that cannot be found must not silently look like
 # "False": that would disable the portal, or its DNS diversion, without any
 # indication of the misconfiguration.
@@ -158,9 +130,6 @@ sshd_port=$(iiab_var_value sshd_port)
 gui_port=$(iiab_var_value gui_port)
 block_DNS=$(iiab_var_value block_DNS)
 
-azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)100
-azuracast_https_port=$(iiab_var_value azuracast_https_port)
-azuracast_http_port=$(iiab_var_value azuracast_http_port)
 calibre_port=$(iiab_var_value calibre_port)
 calibreweb_port=$(iiab_var_value calibreweb_port)
 cups_port=$(iiab_var_value cups_port)
@@ -282,9 +251,6 @@ if [ "$wan" != "none" ]; then
 
     # 3 = ssh + http-or-https + common IIAB services
     if [ "$ports_externally_visible" -ge 3 ]; then
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_ports -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_http_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $azuracast_https_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
         $IPTABLES -A IIAB-INPUT -p tcp --dport $calibre_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
         $IPTABLES -A IIAB-INPUT -p tcp --dport $calibreweb_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
         $IPTABLES -A IIAB-INPUT -p tcp --dport $cups_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
@@ -345,22 +311,6 @@ if [ "$wan" != "none" ]; then
         # Don't forward from the outside to the inside
         $IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
     fi
-
-    # Tailscale's WireGuard listener. Use the port tailscaled is actually
-    # bound to (or the configured one if it is not running), so
-    # randomizeClientPort and custom --port settings stay reachable. Allow it
-    # whenever the client is installed so direct connections stay possible
-    # instead of always falling back to DERP relays.
-    if command -v tailscale >/dev/null 2>&1; then
-        $IPTABLES -A IIAB-INPUT -i $wan -p udp --dport "$(tailscale_wg_port)" \
-            -m conntrack --ctstate NEW -j ACCEPT
-    fi
-# play nice with UFW jump chains as the policy is deny
-    # 5 = "all but databases"
-#    if [ "$ports_externally_visible" -lt 5 ]; then
-#        # Drop everything else arriving via WAN
-#        $IPTABLES -A IIAB-INPUT -i $wan -j DROP
-#    fi
 fi
 
 # Redirect client DNS to the IIAB's dnsmasq.
