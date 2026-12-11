@@ -1,26 +1,6 @@
-- name: Generate UFW base rule set
+- name: Test for UFW
   shell: |
     ufw enable
-    # free access to IIAB and oneway access LAN to WAN
-    touch {{ iiab_flags_path }}/iptables-dedicated-chains
-    {% if iiab_lan_iface != "none" %}
-    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
-    ufw allow out on {{ iiab_lan_iface }}
-    ufw allow in on {{ iiab_lan_iface }}
-    ufw default deny routed
-    ufw route allow in on {{ iiab_lan_iface }} from 0.0.0.0/0 out on {{ iiab_wan_iface }}
-    {% endif %}
-    ufw allow out on {{ iiab_wan_iface }}
-    # New option to allow ssh access on IPv6 duplicate rule in iiab-gen-iptables if set
-    {% if ip6_open_ssh %}
-    ufw allow in on {{ iiab_wan_iface }} to any port {{ sshd_port }} proto tcp
-    {% endif %}
-    # Backwards compatible for un-upgraded local_vars files out in the wild.
-    {% if ports_externally_visible >= 2 %}
-    ufw allow in on {{ iiab_wan_iface }} to any port {{ nginx_port }} proto tcp
-    {% endif %}
-    # 0 is no access
-    ufw default deny incoming
   register: ufw_shell
   changed_when: ufw_shell.rc == 0
   ignore_errors: yes
@@ -31,9 +11,8 @@
     msg: "Running newer code on an old install please run: sudo ' ./runrole network --reinstall ' from {{ iiab_dir }}"
   when: ufw_shell.rc == 127
 
-- name: Generate UFW IPv6 WAN rule set
+- name: Generate UFW rule set
   include_tasks: ufw.yml
-  when: ports_externally_visible >= 3
 
 - name: Enable UFW
   community.general.ufw:

@@ -1,8 +1,31 @@
-- name: Generate UFW open WAN IPv6 rule set
+- name: Generate WAN rule set
   shell: |
+    # free access to IIAB and oneway access LAN to WAN
+    touch {{ iiab_flags_path }}/iptables-dedicated-chains
+    {% if iiab_lan_iface != "none" %}
+    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
+    ufw allow out on {{ iiab_lan_iface }}
+    ufw allow in on {{ iiab_lan_iface }}
+    ufw default deny routed
+    ufw route allow in on {{ iiab_lan_iface }} from 0.0.0.0/0 out on {{ iiab_wan_iface }}
+    {% endif %}
+    ufw allow out on {{ iiab_wan_iface }}
+    # New option to allow ssh access on IPv6 duplicate rule in iiab-gen-iptables if set
+    {% if ip6_open_ssh %}
+    ufw allow in on {{ iiab_wan_iface }} to any port {{ sshd_port }} proto tcp
+    {% endif %}
+    # Backwards compatible for un-upgraded local_vars files out in the wild.
+    {% if ports_externally_visible >= 2 %}
+    ufw allow in on {{ iiab_wan_iface }} to any port {{ nginx_port }} proto tcp
+    {% endif %}
+    # 0 is no access
+    ufw default deny incoming
+
     # tailscale manages its own chains we just have to not clober them
+
+    # might be worth while to restrict http_port to just the LAN
     {% if transmission_enabled %}
-    ufw allow in on {{ iiab_wan_iface }} to any port {{ transmission_http_port }} proto tcp
+    #ufw allow in on {{ iiab_wan_iface }} to any port {{ transmission_http_port }} proto tcp
     ufw allow in on {{ iiab_wan_iface }} to any port {{ transmission_peer_port }} proto tcp
     {% endif %}
     {% if internetarchive_enabled %}
@@ -17,3 +40,28 @@
     ufw allow in on {{ iiab_wan_iface }} to any port {{ pbx_signaling_ports_chan_pjsip }} proto udp
     ufw allow in on {{ iiab_wan_iface }} to any port {{ pbx_data_ports }} proto udp
     {% endif %}
+
+    # 0.0.0.0/0 means IPv4 only
+    {% if ports_externally_visible >= 3 %}
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ transmission_http_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ calibre_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ calibreweb_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ jupyterhub_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ kiwix_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ kolibri_http_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ luanti_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ mosquitto_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ nodered_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ sugarizer_port }} proto tcp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ cups_port }} proto tcp
+    {% endif %}
+
+    {% if ports_externally_visible >= 4 %}
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ samba_udp_ports }} proto udp
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ samba_tcp_mports }} proto tcp
+    {% endif %}
+
+#    {% if  %}
+#    ufw allow from 0.0.0.0/0 to any port {{ }} proto tcp
+#    ufw allow from 0.0.0.0/0 to any port {{ }} proto tcp
+#    {% endif %}
