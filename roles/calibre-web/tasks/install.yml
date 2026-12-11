@@ -78,31 +78,54 @@
 # https://github.com/janeczku/calibre-web/pull/927
 # https://github.com/janeczku/calibre-web/pull/1459
 
+- name: "Remove the Calibre-Web checkout {{ calibreweb_src_path }} -- if 'calibreweb_src_wipe: True'"
+  file:
+    path: "{{ calibreweb_src_path }}"
+    state: absent
+  when: calibreweb_src_wipe
+
+- name: Does the Calibre-Web checkout {{ calibreweb_src_path }} exist?
+  stat:
+    path: "{{ calibreweb_src_path }}"
+  register: calibreweb_src
+
+# Older installs kept the venv files directly in the checkout.  The venv now
+# lives in the ignored .venv subdirectory, so remove the old files and put back
+# a .gitignore replaced by Python 3.13+ before pulling (the pull may update it).
+# A real old venv also has share/ (pip-installed man pages, completions, etc.).
+- name: Migrate an old in-checkout virtual environment to {{ calibreweb_venv_path }}
+  shell: |
+    if [ -f pyvenv.cfg ]; then
+        rm -rf bin include lib lib64 pyvenv.cfg share
+        git checkout -- .gitignore
+        echo migrated
+    fi
+  args:
+    chdir: "{{ calibreweb_src_path }}"
+  register: calibreweb_migrated
+  changed_when: "'migrated' in calibreweb_migrated.stdout"
+  when: calibreweb_src.stat.exists
+
 - name: "Remove previous virtual environment {{ calibreweb_venv_path }} -- if 'calibreweb_venv_wipe: True'"
   file:
-    path: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3
+    path: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
     state: absent
   when: calibreweb_venv_wipe
 
-- name: Does {{ calibreweb_venv_path }} exist?
-  stat:
-    path: "{{ calibreweb_venv_path }}"
-  register: calibreweb_venv
-
-- name: git clone Calibre-Web ({{ calibreweb_version }}) from {{ calibreweb_repo_url }} to {{ calibreweb_venv_path }} (~217 MB initially, ~384+ MB later) -- if {{ calibreweb_venv_path }} doesns't exist
+- name: git clone Calibre-Web ({{ calibreweb_version }}) from {{ calibreweb_repo_url }} to {{ calibreweb_src_path }} (~217 MB initially, ~384+ MB later) -- if {{ calibreweb_src_path }} doesn't exist
   git:
     repo: "{{ calibreweb_repo_url }}"    # e.g. https://github.com/iiab/calibre-web or https://github.com/janeczku/calibre-web
-    dest: "{{ calibreweb_venv_path }}"
+    dest: "{{ calibreweb_src_path }}"
     #force: True    # CLAIM: "If true, any modified files in the working repository will be discarded" -- REALITY: even if `force: no`, Ansible destructively reclones (also removing all test branch commits etc!) -- unless a git credential is provided to Ansible?
     #depth: 1       # 2023-11-04: Full clone for now, to help @deldesir & wider community testing
     version: "{{ calibreweb_version }}"    # e.g. master, 0.6.22
-  when: not calibreweb_venv.stat.exists
+  when: not calibreweb_src.stat.exists
 
-- name: cd {{ calibreweb_venv_path }} ; git pull {{ calibreweb_repo_url }} {{ calibreweb_version }} --no-rebase --no-edit -- if {{ calibreweb_venv_path }} exists
+- name: cd {{ calibreweb_src_path }} ; git pull {{ calibreweb_repo_url }} {{ calibreweb_version }} --no-rebase --no-edit -- if {{ calibreweb_src_path }} exists
   command: git pull "{{ calibreweb_repo_url }}" "{{ calibreweb_version }}" --no-rebase --no-edit
   args:
-    chdir: "{{ calibreweb_venv_path }}"
-  when: calibreweb_venv.stat.exists
+    chdir: "{{ calibreweb_src_path }}"
+  when: calibreweb_src.stat.exists
 
 - debug:
     msg:
@@ -111,7 +134,7 @@
 
 - name: If Calibre-Web is being enhanced with audio/video "books" too, install/upgrade additional prereqs -- SEE https://github.com/iiab/calibre-web/wiki
   shell: |
-    if [ -f {{ calibreweb_venv_path }}/scripts/lb-wrapper ]; then
+    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
         apt install ffmpeg pipx -y
         if lb --version; then
             if pipx list | grep -q 'xklb'; then
@@ -136,14 +159,14 @@
         #
         # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
         # https://pypi.org/project/yt-dlp/#history
-        cp {{ calibreweb_venv_path }}/scripts/lb-wrapper /usr/local/bin/
+        cp {{ calibreweb_src_path }}/scripts/lb-wrapper /usr/local/bin/
         chmod a+x /usr/local/bin/lb-wrapper
     fi
 
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
-    requirements: "{{ calibreweb_venv_path }}/requirements.txt"
-    virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3
+    requirements: "{{ calibreweb_src_path }}/requirements.txt"
+    virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
     #virtualenv_site_packages: no
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
@@ -155,13 +178,9 @@
 # https://www.raspberrypi.com/documentation/computers/os.html#install-python-libraries-using-pip
 
 # VIRTUALENV EXAMPLE COMMANDS:
-# python3 -m venv /usr/local/calibre-web-py3    (create venv)
-# cd /usr/local/calibre-web-py3
-# . bin/activate    (or 'source bin/activate' -- this prepends '/usr/local/calibre-web-py3/bin' to yr PATH)
-# python3 -m pip list    ('pip list' sufficient *IF* path set above!)
-# python3 -m pip freeze > /tmp/requirements.txt
-# python3 -m pip install -r requirements.txt
-# deactivate
+# python3 -m venv /usr/local/calibre-web-py3/.venv    (create venv)
+# /usr/local/calibre-web-py3/.venv/bin/python3 -m pip install -r /usr/local/calibre-web-py3/requirements.txt
+# /usr/local/calibre-web-py3/.venv/bin/python3 /usr/local/calibre-web-py3/cps.py -p /library/calibre-web/config/app.db
 # https://pip.pypa.io/en/stable/user_guide/#requirements-files
 # https://pip.pypa.io/en/latest/reference/requirements-file-format/
 
@@ -169,6 +188,15 @@
   template:
     src: calibre-web.service.j2
     dest: /etc/systemd/system/calibre-web.service
+
+# proot installs are started by pdsm, not systemd.  Keep its wrapper in sync
+# when an existing install moves to the .venv layout.
+- name: Update the pdsm Calibre-Web wrapper for the .venv layout (proot)
+  copy:
+    src: roles/proot_services/files/pdsm/usr_local_pdsm/services-available/calibre-web
+    dest: /usr/local/pdsm/services-available/calibre-web
+    mode: "0755"
+  when: is_proot
 
 - name: Ensure log dir exists for Calibre-Web (proot)
   file:
