@@ -41,13 +41,6 @@ IPTABLES="/sbin/iptables -w 5"
 # netfilter-persistent saves the rule set to /etc/iptables/rules.v4
 IPTABLES_DATA=/etc/iptables.up.rules
 
-# Old installs put every IIAB rule directly in the built-in chains.  The
-# marker makes the one-time cleanup that removes them run only once, so later
-# runs leave other tools' chains (Tailscale, Docker, ...) alone.
-IIAB_LEGACY_RULES_CLEARED={{ iiab_flags_path }}/iptables-dedicated-chains
-
-# Create the chain if needed, then empty it.  The IIAB chains own every rule
-# this script generates.
 ensure_chain() {
     local chain=$1
     shift
@@ -118,169 +111,28 @@ echo "lan: $lan"
 echo "wan: $wan"
 echo "iiab_gateway_enabled: $iiab_gateway_enabled"
 echo
-#network_mode=`grep iiab_network_mode_applied /etc/iiab/iiab.ini | gawk '{print $3}'`
-#echo -e "Network Mode: $network_mode\n"
 lan_ip=$(iiab_var_value lan_ip)    # e.g. 10.10.10.10
 lan_netmask=$(iiab_var_value lan_netmask)
 
-ports_externally_visible=$(iiab_var_value ports_externally_visible)
 gw_block_https=$(iiab_var_value gw_block_https)
-sshd_port=$(iiab_var_value sshd_port)
-#gui_wan= [no longer needed]
-gui_port=$(iiab_var_value gui_port)
 block_DNS=$(iiab_var_value block_DNS)
-
-calibre_port=$(iiab_var_value calibre_port)
-calibreweb_port=$(iiab_var_value calibreweb_port)
-cups_port=$(iiab_var_value cups_port)
-internetarchive_port=$(iiab_var_value internetarchive_port)
-jupyterhub_port=$(iiab_var_value jupyterhub_port)
-kalite_server_port=$(iiab_var_value kalite_server_port)
-kiwix_port=$(iiab_var_value kiwix_port)
-kolibri_http_port=$(iiab_var_value kolibri_http_port)
-luanti_port=$(iiab_var_value luanti_port)
-mosquitto_port=$(iiab_var_value mosquitto_port)
-nodered_port=$(iiab_var_value nodered_port)
-
-pbx_enabled=$(iiab_var_value pbx_enabled)
-pbx_http_port=$(iiab_var_value pbx_http_port)
-pbx_signaling_ports_chan_sip=$(iiab_var_value pbx_signaling_ports_chan_sip)
-pbx_signaling_ports_chan_pjsip=$(iiab_var_value pbx_signaling_ports_chan_pjsip)
-pbx_data_ports=$(iiab_var_value pbx_data_ports)
-
-sugarizer_port=$(iiab_var_value sugarizer_port)
-transmission_http_port=$(iiab_var_value transmission_http_port)
-transmission_peer_port=$(iiab_var_value transmission_peer_port)
-
-samba_udp_ports=$(iiab_var_value samba_udp_ports)
-samba_tcp_mports=$(iiab_var_value samba_tcp_mports)
 
 squid_enabled=$(iiab_var_value squid_enabled)
 captiveportal_enabled=$(captiveportal_var_value captiveportal_enabled)
 captiveportal_log_probes=$(captiveportal_var_value captiveportal_log_probes)
 
-echo -e "\nports_externally_visible: "$ports_externally_visible"\n"
-if ! [ "$ports_externally_visible" -eq "$ports_externally_visible" ] 2> /dev/null; then
-    echo "EXITING: an integer is required"
-    exit 1
-elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 5 ]; then
-    echo "EXITING: it must be in the range {0...5}"
-    exit 1
-fi
-
-# Default-deny forwarding.  This is a policy, so it survives the one-time
-# legacy flush below and applies to any packet that no chain accepts.
-# also handled by UFW deny (routed)
-$IPTABLES -P FORWARD DROP
-
-# Flush the old in-place IIAB rules once, so they do not stack on top of the
-# IIAB chains.  This is the only run that touches rules owned by other tools.
-# Flush only the built-in chains: a bare 'iptables -F' also empties
-# user-defined chains such as Docker's DOCKER-USER, leaving them as empty
-# shells.  Their jumps go away regardless; keeping the chain contents lets the
-# owning tool restore itself by re-adding one jump.
-if [ ! -e "$IIAB_LEGACY_RULES_CLEARED" ]; then
-    for chain in INPUT FORWARD OUTPUT; do
-        $IPTABLES -F "$chain"
-    done
-    for chain in PREROUTING INPUT OUTPUT POSTROUTING; do
-        $IPTABLES -t nat -F "$chain"
-    done
-    touch "$IIAB_LEGACY_RULES_CLEARED"
-fi
-
-ensure_chain IIAB-INPUT -t filter
-ensure_chain IIAB-FORWARD -t filter
 ensure_chain IIAB-PREROUTING -t nat
 ensure_chain IIAB-POSTROUTING -t nat
 
-ensure_jump INPUT IIAB-INPUT -t filter
-ensure_jump FORWARD IIAB-FORWARD -t filter
 ensure_jump PREROUTING IIAB-PREROUTING -t nat
 ensure_jump POSTROUTING IIAB-POSTROUTING -t nat
 
 # FIRST MATCH WINS - establish iptable rules, starting at the top:
-# (verify the resulting rule set by running 'iptables -L -v')
+# (verify the resulting rule set by running 'iptables -t nat -L -v')
 # New to iptables?  Run/read 'man iptables' & 'man iptables-extensions'
-
-# Always accept loopback traffic
-$IPTABLES -A IIAB-INPUT -i lo -j ACCEPT
-
-if [ "$lan" != "none" ]; then
-    $IPTABLES -A IIAB-FORWARD -i $lan -o $lan -j ACCEPT
-fi
-
-# Disable access to databases, on LAN-side and WAN-side
-# SunRPC
-$IPTABLES -A IIAB-INPUT -p tcp --dport 111 -j DROP
-$IPTABLES -A IIAB-INPUT -p udp --dport 111 -j DROP
-# MySQL
-$IPTABLES -A IIAB-INPUT -p tcp --dport 3306 -j DROP
-$IPTABLES -A IIAB-INPUT -p udp --dport 3306 -j DROP
-# PostgreSQL - not needed listens on lo only
-$IPTABLES -A IIAB-INPUT -p tcp --dport 5432 -j DROP
-$IPTABLES -A IIAB-INPUT -p udp --dport 5432 -j DROP
-# CouchDB
-$IPTABLES -A IIAB-INPUT -p tcp --dport 5984 -j DROP
-$IPTABLES -A IIAB-INPUT -p udp --dport 5984 -j DROP
-
-# Allow established connections, and new connections from the LAN (if any)
-$IPTABLES -A IIAB-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
-if [ "$lan" != "none" ]; then
-    $IPTABLES -A IIAB-INPUT -m conntrack --ctstate NEW -i "$lan" -j ACCEPT
-fi
-
-# Allow mDNS from WAN-side too (ON PURPOSE? WHY OUT OF CURIOSITY?)
-# So HOSTNAME.local works, no need to know the ip to ssh in?
-$IPTABLES -A IIAB-INPUT -p udp --dport 5353 -j ACCEPT
 
 #if [ "$wan" != "none" ] && [ "$network_mode" != "Appliance" ]; then
 if [ "$wan" != "none" ]; then
-
-    # 1 = ssh only
-    if [ "$ports_externally_visible" -ge 1 ]; then
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $sshd_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-    fi
-
-    # 2 = ssh + http-or-https (for Admin Console's box.lan/admin too)
-    if [ "$ports_externally_visible" -ge 2 ]; then
-        # For now this is implemented using Admin Console variable "gui_port" from:
-        # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $gui_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-    fi
-
-    # 3 = ssh + http-or-https + common IIAB services
-    if [ "$ports_externally_visible" -ge 3 ]; then
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $calibre_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $calibreweb_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $cups_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $internetarchive_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $jupyterhub_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $kalite_server_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $kiwix_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $kolibri_http_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p udp --dport $luanti_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $mosquitto_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $nodered_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-
-        if is_true "$pbx_enabled"; then
-            $IPTABLES -A IIAB-INPUT -p tcp --dport $pbx_http_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_signaling_ports_chan_sip -m conntrack --ctstate NEW -i $wan -j ACCEPT
-            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_signaling_ports_chan_pjsip -m conntrack --ctstate NEW -i $wan -j ACCEPT
-            $IPTABLES -A IIAB-INPUT -p udp --dport $pbx_data_ports -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        fi
-
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $sugarizer_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $transmission_http_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp --dport $transmission_peer_port -m conntrack --ctstate NEW -i $wan -j ACCEPT
-    fi
-
-    # 4 = ssh + http-or-https + common IIAB services + Samba
-    if [ "$ports_externally_visible" -ge 4 ]; then
-        $IPTABLES -A IIAB-INPUT -p udp --dport $samba_udp_ports -m conntrack --ctstate NEW -i $wan -j ACCEPT
-        $IPTABLES -A IIAB-INPUT -p tcp -m multiport --dports $samba_tcp_mports -m conntrack --ctstate NEW -i $wan -j ACCEPT
-    fi
-
     if [ "$lan" != "none" ]; then
         # Typically False, to keep client machines (e.g. students) off the Internet
         if is_true "$iiab_gateway_enabled"; then
@@ -355,6 +207,10 @@ if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_
         ! -d "$lan_ip/$lan_netmask" -j DNAT --to-destination "$lan_ip:80"
 fi
 
+if is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
+    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to-destination $lan_ip:3128
+fi
+
 # The 'iiab-internet-on|off' commands rerun this script but not the
 # captiveportal role, so activate or remove its rendered dnsmasq fragment here.
 CAPTIVEPORTAL_DNSMASQ=/etc/iiab/captiveportal-dnsmasq
@@ -382,16 +238,3 @@ if [ "$dnsmasq_changed" = true ]; then
     # than reload whenever the capture fragment is added or removed.
     systemctl restart dnsmasq || echo "WARNING: unable to restart dnsmasq" >&2
 fi
-
-if is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
-    $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to-destination $lan_ip:3128
-fi
-
-# Persist the whole live ruleset when netfilter-persistent is installed.
-# This keeps the IIAB jumps (already first in their built-in chains), the
-# IIAB chain contents, and other tools' rules such as Docker's and ufw's.
-if command -v netfilter-persistent >/dev/null 2>&1; then
-    netfilter-persistent save
-fi
-
-exit 0
