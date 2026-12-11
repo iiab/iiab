@@ -1,30 +1,28 @@
 - name: Generate WAN rule set
   shell: |
+    # AI not really needed as the shell exits if the syntax is wrong
+    set -e
+    # set policies
+    ufw default deny incoming
+    ufw default deny routed
+    ufw default deny outgoing
     # free access to IIAB and oneway access LAN to WAN
-    touch {{ iiab_flags_path }}/iptables-dedicated-chains
     {% if iiab_lan_iface != "none" %}
-    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
     ufw allow out on {{ iiab_lan_iface }}
     ufw allow in on {{ iiab_lan_iface }}
-    ufw default deny routed
-    ufw route allow in on {{ iiab_lan_iface }} from 0.0.0.0/0 out on {{ iiab_wan_iface }}
     {% endif %}
     ufw allow out on {{ iiab_wan_iface }}
-    # New option to allow ssh access on IPv6 duplicate rule in iiab-gen-iptables if set
-    {% if ip6_open_ssh %}
-    ufw allow in on {{ iiab_wan_iface }} to any port {{ sshd_port }} proto tcp
-    {% endif %}
+
     # Backwards compatible for un-upgraded local_vars files out in the wild.
+    # 0 is no access
     {% if ports_externally_visible >= 2 %}
     ufw allow in on {{ iiab_wan_iface }} to any port {{ nginx_port }} proto tcp
     {% endif %}
-    # 0 is no access
-    ufw default deny incoming
 
     # tailscale manages its own chains we just have to not clober them
 
-    # might be worth while to restrict http_port to just the LAN
     {% if transmission_enabled %}
+    # might be worth while to restrict http_port to just the LAN
     #ufw allow in on {{ iiab_wan_iface }} to any port {{ transmission_http_port }} proto tcp
     ufw allow in on {{ iiab_wan_iface }} to any port {{ transmission_peer_port }} proto tcp
     {% endif %}
@@ -42,6 +40,10 @@
     {% endif %}
 
     # 0.0.0.0/0 means IPv4 only
+    {% if ports_externally_visible >= 1 %}
+    ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{  sshd_port }} proto tcp
+    {% endif %}
+
     {% if ports_externally_visible >= 3 %}
     ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ transmission_http_port }} proto tcp
     ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ calibre_port }} proto tcp
@@ -60,6 +62,16 @@
     ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ samba_udp_ports }} proto udp
     ufw allow in on {{ iiab_wan_iface }} from 0.0.0.0/0 to any port {{ samba_tcp_mports }} proto tcp
     {% endif %}
+
+    # deals with the filter table MASQ is dealt with in the nat table
+    # captiveportal needs forwarding also see
+    # https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
+    # Leave the full port of iiab-gen-iptables to ufw for now.
+    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
+    # We only MASQ IPv4 iiab_lan_network is to be clear about from where
+    ufw route allow in on {{ iiab_lan_iface }} from {{ iiab_lan_network }} out on {{ iiab_wan_iface }}
+  args:
+    executable: /bin/bash
 
 #    {% if  %}
 #    ufw allow from 0.0.0.0/0 to any port {{ }} proto tcp
