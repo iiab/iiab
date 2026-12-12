@@ -1,0 +1,21 @@
+[Unit]
+Description=Reconcile IIAB network-derived configuration with live interfaces
+Documentation=https://github.com/iiab/iiab/wiki/IIAB-Networking
+# The dispatcher hooks are the only trigger. They start this unit after a
+# LAN/WAN link or DHCP lease event, when the addresses it reconciles are already
+# present. There is no [Install] section, so systemd cannot also start it at
+# boot. The ordering below covers manual starts and events raised while a
+# network manager is still finishing startup. No network-online.target: IIAB
+# devices are often intentionally offline, and waiting for "online" can delay
+# both boot and the dispatcher-triggered run.
+After=network.target NetworkManager.service systemd-networkd.service dhcpcd.service netfilter-persistent.service
+# /etc/iiab/iiab.env records the devices the network role selected.
+ConditionPathExists=/etc/iiab/iiab.env
+# Do not run during install; the marker is created at the end of the network role.
+ConditionPathExists=/etc/iiab/install-flags/iiab-network-complete
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/flock -w 30 /run/iiab-net-reconcile.lock /usr/local/sbin/iiab-net-reconcile
+TimeoutStartSec=120
+Nice=10
