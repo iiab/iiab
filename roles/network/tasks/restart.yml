@@ -1,3 +1,45 @@
+- name: Test for UFW
+  shell: |
+    ufw status
+  register: ufw_shell
+  args:
+    executable: /bin/bash
+  changed_when: ufw_shell.rc == 0
+  ignore_errors: yes
+  failed_when: false
+
+# rc 127 is a bash exit code
+- name: Missing UFW - give instructions
+  fail:
+    msg: "Running newer code on an old install please run: sudo ' ./runrole network --reinstall ' from {{ iiab_dir }}"
+  when: ufw_shell.rc == 127
+
+- name: Generate UFW rule set
+  include_tasks: ufw.yml
+
+# reloads firewall and enables firewall on boot
+- name: Enable UFW
+  community.general.ufw:
+    state: enabled
+
+# UFW does not provide '*nat table' support out of the box.
+# Lever that behavour to allow iiab-gen-iptables to
+# manipulate the '*nat table'
+- name: Enable and Restart iiab-gen-iptables.service
+  systemd:
+    name: iiab-gen-iptables.service
+    enabled: yes
+    daemon_reload: yes
+    state: restarted
+
+- name: Restart tailscale when installed
+  systemd:
+    name: tailscaled.service
+    state: restarted
+  when: tailscale_installed is defined
+  #needs https://github.com/iiab/iiab/pull/4095
+  #when: tailscale_installed is defined and tailscale_enabled
+
 - name: Restart wpa_supplicant service
   systemd:
     name: "{{ item }}"
@@ -20,7 +62,6 @@
   systemd:
     name: hostapd
     state: restarted
-    daemon_reload: yes
   when: hostapd_enabled and not no_net_restart and rpi_image is undefined
 
 # 2022-07-22: @jvonau suggests commenting this out as: "we really don't touch
@@ -82,9 +123,6 @@
 
 #- name: Waiting {{ hostapd_wait }} seconds for network to stabilize (dnsmasq will fail if br0 isn't in a 'up' state!)
 #  shell: sleep {{ hostapd_wait }}
-
-- name: Run /usr/bin/iiab-gen-iptables
-  command: /usr/bin/iiab-gen-iptables
 
 - name: Checking if WiFi slave is active
   shell: bridge -d link | grep {{ iiab_wireless_lan_iface }} | wc -l
