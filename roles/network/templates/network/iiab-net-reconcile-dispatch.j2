@@ -16,6 +16,7 @@
 ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
 INSTALL_FLAGS_DIR=${IIAB_INSTALL_FLAGS_DIR:-/etc/iiab/install-flags}
 NETWORK_PENDING=${INSTALL_FLAGS_DIR}/iiab-network-pending
+SYS_CLASS_NET=${IIAB_SYS_CLASS_NET:-/sys/class/net}
 [ -r "$ENV_FILE" ] || exit 0
 # shellcheck disable=SC1091
 . "$ENV_FILE"
@@ -30,8 +31,16 @@ case "$action" in
     *) exit 0 ;;
 esac
 
+warn() {
+    echo "iiab-net-reconcile-dispatch: $*" >&2
+}
+
 device_missing() {
     [ "$1" != "none" ] && ! ip link show "$1" >/dev/null 2>&1
+}
+
+iface_is_bridge() {
+    [ -d "$SYS_CLASS_NET/$1/bridge" ]
 }
 
 default_route_on() {
@@ -65,15 +74,32 @@ set_env_device() {
 
 # Image builds can record a temporary device name. Once a real interface event
 # identifies the replacement, update iiab.env before the service regenerates
-# rules that embed device names. Only do this for the image marker; a normal
-# missing-device event still requires './iiab-network'.
+# rules that embed device names. The event has to prove the role:
+#
+#   * an interface carrying the default route is the WAN;
+#   * an interface is the LAN only when it is a bridge, or when the WAN is
+#     already known and the LAN is the role still missing.
+#
+# NetworkManager and dhcpcd report a link-up event before the DHCP lease adds
+# the default route. Such an event proves nothing about the role, so it must
+# not claim an interface. A wrong LAN claim also blocks the later lease event
+# (the interface is no longer unknown), leaving both roles unmatched forever.
+#
+# Only do this for the image marker; a normal missing-device event still
+# requires './iiab-network'.
 if [ -e "$NETWORK_PENDING" ] &&
-    [ "$iface" != "$wan" ] && [ "$iface" != "$lan" ] &&
-    [ -n "$iface" ] && ip link show "$iface" >/dev/null 2>&1; then
+    [ -n "$iface" ] && [ "$iface" != "$wan" ] && [ "$iface" != "$lan" ] &&
+    ip link show "$iface" >/dev/null 2>&1; then
     if default_route_on "$iface" && device_missing "$wan"; then
-        set_env_device IIAB_WAN_DEVICE "$iface" || exit 1
+        if ! set_env_device IIAB_WAN_DEVICE "$iface"; then
+            warn "unable to record WAN device '$iface'"
+        fi
     elif ! default_route_on "$iface" && device_missing "$lan"; then
-        set_env_device IIAB_LAN_DEVICE "$iface" || exit 1
+        if iface_is_bridge "$iface" || ! device_missing "$wan"; then
+            if ! set_env_device IIAB_LAN_DEVICE "$iface"; then
+                warn "unable to record LAN device '$iface'"
+            fi
+        fi
     fi
 fi
 

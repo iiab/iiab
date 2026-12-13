@@ -40,9 +40,11 @@ def reconcile_env(tmp_path):
         bindir / "ip",
         """#!/bin/bash
 echo "$*" >> "$IP_LOG"
-if [ -n "${IP_MISSING:-}" ] && [[ "$*" == *"$IP_MISSING"* ]]; then
-    exit 1
-fi
+for missing in ${IP_MISSING:-}; do
+    if [[ "$*" == *"$missing"* ]]; then
+        exit 1
+    fi
+done
 if [ "$1" = "route" ] && [ "$2" = "show" ] && [ "$3" = "default" ]; then
     [ -n "${IP_ROUTE_IFACE:-}" ] &&
         echo "default via 192.0.2.1 dev $IP_ROUTE_IFACE"
@@ -98,6 +100,9 @@ exit "${REFRESH_STATUS:-0}"
     install_flags.mkdir()
     (install_flags / "iiab-network-complete").touch()
 
+    sys_class_net = tmp_path / "sys-class-net"
+    sys_class_net.mkdir()
+
     env = os.environ.copy()
     env.update(
         {
@@ -115,12 +120,14 @@ exit "${REFRESH_STATUS:-0}"
             "IPTABLES_LOG": str(iptables_log),
             "REFRESH_LOG": str(refresh_log),
             "IIAB_INSTALL_FLAGS_DIR": str(install_flags),
+            "IIAB_SYS_CLASS_NET": str(sys_class_net),
         }
     )
     return {
         "env": env,
         "env_file": env_file,
         "install_flags": install_flags,
+        "sys_class_net": sys_class_net,
         "ip_log": ip_log,
         "systemctl_log": systemctl_log,
         "gen_log": gen_log,
@@ -293,25 +300,154 @@ def test_dispatch_reconciles_when_recorded_device_is_missing(reconcile_env):
     )
 
 
-def test_dispatch_repairs_pending_wan_device_from_default_route(reconcile_env):
+def _env_devices(env_file):
+    values = dict(
+        line.split("=", 1)
+        for line in env_file.read_text().splitlines()
+        if "=" in line
+    )
+    return values["IIAB_LAN_DEVICE"], values["IIAB_WAN_DEVICE"]
+
+
+def _set_image_devices(reconcile_env, lan, wan, pending):
     reconcile_env["env_file"].write_text(
-        "IIAB_LAN_DEVICE=br0\n"
-        "IIAB_WAN_DEVICE=host0\n"
+        f"IIAB_LAN_DEVICE={lan}\n"
+        f"IIAB_WAN_DEVICE={wan}\n"
         "IIAB_GATEWAY_ENABLED=False\n"
     )
-    pending = reconcile_env["install_flags"] / "iiab-network-pending"
-    pending.touch()
+    flags = reconcile_env["install_flags"]
+    (flags / "iiab-network-complete").unlink(missing_ok=True)
+    pending_file = flags / "iiab-network-pending"
+    pending_file.unlink(missing_ok=True)
+    if pending:
+        pending_file.touch()
+
+
+def _mark_bridge(reconcile_env, iface):
+    (reconcile_env["sys_class_net"] / iface / "bridge").mkdir(parents=True)
+
+
+@pytest.mark.parametrize(
+    "iface, action, missing, route_iface, pending, bridges, initial, expected, starts",
+    [
+        # NetworkManager/dhcpcd report link-up before the lease adds a route.
+        # Such an event proves nothing and must leave both roles alone.
+        pytest.param(
+            "eth0", "up", "host0", "", True, (), ("host0", "host0"),
+            ("host0", "host0"), True, id="up-before-lease-does-not-claim-lan",
+        ),
+        pytest.param(
+            "eth0", "up", "host0", "eth0", True, (), ("host0", "host0"),
+            ("host0", "eth0"), True, id="up-with-route-claims-wan",
+        ),
+        pytest.param(
+            "eth0", "dhcp4-change", "host0", "eth0", True, (), ("br0", "host0"),
+            ("br0", "eth0"), True, id="lease-claims-wan-and-keeps-lan",
+        ),
+        # A bridge identifies the LAN even when it appears before the WAN.
+        pytest.param(
+            "br0", "up", "host0", "", True, ("br0",), ("host0", "host0"),
+            ("br0", "host0"), True, id="bridge-first-claims-lan",
+        ),
+        # Without a route or a known WAN there is no evidence for the LAN.
+        pytest.param(
+            "eth1", "dhcp4-change", "host0", "", True, (), ("host0", "host0"),
+            ("host0", "host0"), True, id="non-bridge-without-route-waits",
+        ),
+        pytest.param(
+            "br0", "up", "host0", "", True, ("br0",), ("host0", "eth0"),
+            ("br0", "eth0"), True, id="bridge-claims-lan-after-wan-known",
+        ),
+        pytest.param(
+            "eth1", "dhcp4-change", "host0", "", True, (), ("host0", "eth0"),
+            ("eth1", "eth0"), True, id="physical-lan-claims-after-wan-known",
+        ),
+        pytest.param(
+            "eth1", "dhcp4-change", "host0", "", True, (), ("host0", "none"),
+            ("eth1", "none"), True, id="appliance-lan-claims-without-wan",
+        ),
+        # No marker: a missing device still needs './iiab-network'.
+        pytest.param(
+            "eth0", "dhcp4-change", "host0", "eth0", False, (), ("host0", "host0"),
+            ("host0", "host0"), True, id="no-repair-without-pending-marker",
+        ),
+        pytest.param(
+            "eth0", "dhcp4-change", "host0", "eth0", True, (), ("br0", "eth0"),
+            ("br0", "eth0"), True, id="recorded-wan-is-never-rewritten",
+        ),
+        pytest.param(
+            "eth0", "down", "host0", "eth0", True, (), ("host0", "host0"),
+            ("host0", "host0"), False, id="unaccepted-action-does-nothing",
+        ),
+        pytest.param(
+            "wlan0", "up", "", "", True, (), ("br0", "eth0"),
+            ("br0", "eth0"), False, id="unrelated-event-is-not-reconciled",
+        ),
+    ],
+)
+def test_dispatch_assigns_only_the_role_the_event_identifies(
+    reconcile_env,
+    iface,
+    action,
+    missing,
+    route_iface,
+    pending,
+    bridges,
+    initial,
+    expected,
+    starts,
+):
+    _set_image_devices(reconcile_env, *initial, pending=pending)
+    for bridge in bridges:
+        _mark_bridge(reconcile_env, bridge)
 
     result = _run_dispatch(
+        reconcile_env,
+        iface,
+        action,
+        IP_MISSING=missing,
+        IP_ROUTE_IFACE=route_iface,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _env_devices(reconcile_env["env_file"]) == expected
+    expected_start = (
+        "--no-block start iiab-net-reconcile.service\n" if starts else ""
+    )
+    assert _read(reconcile_env["systemctl_log"]) == expected_start
+
+
+def test_dispatch_repairs_both_roles_across_the_first_boot_event_sequence(
+    reconcile_env,
+):
+    """Reproduce the NM/dhcpcd order that used to misassign the LAN."""
+    _set_image_devices(reconcile_env, "host0", "host0", pending=True)
+    _mark_bridge(reconcile_env, "br0")
+
+    up = _run_dispatch(reconcile_env, "eth0", "up", IP_MISSING="host0")
+    assert up.returncode == 0, up.stderr
+    assert _env_devices(reconcile_env["env_file"]) == ("host0", "host0")
+
+    lease = _run_dispatch(
         reconcile_env,
         "eth0",
         "dhcp4-change",
         IP_MISSING="host0",
         IP_ROUTE_IFACE="eth0",
     )
+    assert lease.returncode == 0, lease.stderr
+    assert _env_devices(reconcile_env["env_file"]) == ("host0", "eth0")
 
+    bridge = _run_dispatch(reconcile_env, "br0", "up", IP_MISSING="host0")
+    assert bridge.returncode == 0, bridge.stderr
+    assert _env_devices(reconcile_env["env_file"]) == ("br0", "eth0")
+
+    result = _run(reconcile_env)
     assert result.returncode == 0, result.stderr
-    assert "IIAB_WAN_DEVICE=eth0" in reconcile_env["env_file"].read_text()
+    assert (reconcile_env["install_flags"] / "iiab-network-complete").exists()
+    assert not (
+        reconcile_env["install_flags"] / "iiab-network-pending"
+    ).exists()
 
 
 def test_dispatch_ignores_unrelated_event_when_recorded_devices_exist(reconcile_env):
