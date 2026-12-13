@@ -4,8 +4,9 @@
 #
 # The network role records the chosen LAN/WAN devices in /etc/iiab/iiab.env,
 # while the firewall and NGINX config embed values that can change at boot or
-# after a DHCP lease change. This script converges those derived files on the
-# live system instead of re-running the whole Ansible role:
+# after a DHCP lease change. On an image's first real boot, the pending marker
+ # below runs the full network role once to replace build-only device names.
+# Otherwise this script converges derived files without re-running the role:
 #
 #   1. Confirm the recorded devices still exist. A hardware change needs
 #      './iiab-network' to re-detect the LAN/WAN roles, which cannot be done
@@ -21,6 +22,11 @@ ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
 GEN_IPTABLES=${IIAB_GEN_IPTABLES:-/usr/bin/iiab-gen-iptables}
 IPTABLES=${IIAB_IPTABLES:-/sbin/iptables}
 REFRESH_NGINX=${IIAB_REFRESH_NGINX_ADDRESSES:-/usr/local/sbin/iiab-refresh-nginx-addresses}
+NETWORK_SCRIPT=${IIAB_NETWORK_SCRIPT:-/usr/local/bin/iiab-network}
+LOCAL_VARS_FILE=${IIAB_LOCAL_VARS_FILE:-/etc/iiab/local_vars.yml}
+INSTALL_FLAGS_DIR=${IIAB_INSTALL_FLAGS_DIR:-/etc/iiab/install-flags}
+NETWORK_COMPLETE=${INSTALL_FLAGS_DIR}/iiab-network-complete
+NETWORK_PENDING=${INSTALL_FLAGS_DIR}/iiab-network-pending
 
 case "${1:-}" in
     -v|--verbose) set -x ;;
@@ -37,6 +43,30 @@ fi
 
 # shellcheck disable=SC1090
 . "$ENV_FILE"
+
+image_build_active() {
+    [ -r "$LOCAL_VARS_FILE" ] &&
+        grep -Eiq '^[[:space:]]*rpi_image:[[:space:]]*(true|yes|on|1)([[:space:]]|$)' "$LOCAL_VARS_FILE"
+}
+
+if [ -e "$NETWORK_PENDING" ]; then
+    if image_build_active; then
+        log "image build is active; deferring first-boot network repair"
+        exit 0
+    fi
+
+    log "running first-boot network repair"
+    rm -f "$NETWORK_COMPLETE"
+    if "$NETWORK_SCRIPT" && [ -e "$NETWORK_COMPLETE" ]; then
+        rm -f "$NETWORK_PENDING"
+        exit 0
+    fi
+
+    log "first-boot network repair failed; leaving the pending marker"
+    exit 1
+fi
+
+[ -e "$NETWORK_COMPLETE" ] || exit 0
 
 lan=${IIAB_LAN_DEVICE:-none}
 wan=${IIAB_WAN_DEVICE:-none}
