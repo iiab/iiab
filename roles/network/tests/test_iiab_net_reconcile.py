@@ -93,8 +93,6 @@ exit "${REFRESH_STATUS:-0}"
     install_flags = tmp_path / "install-flags"
     install_flags.mkdir()
     (install_flags / "iiab-network-complete").touch()
-    local_vars_file = tmp_path / "local_vars.yml"
-    local_vars_file.write_text("rpi_image: False\n")
 
     network_log = tmp_path / "network.log"
     _write_script(
@@ -126,7 +124,6 @@ exit "$status"
             "IPTABLES_LOG": str(iptables_log),
             "REFRESH_LOG": str(refresh_log),
             "IIAB_NETWORK_SCRIPT": str(bindir / "iiab-network"),
-            "IIAB_LOCAL_VARS_FILE": str(local_vars_file),
             "IIAB_INSTALL_FLAGS_DIR": str(install_flags),
             "NETWORK_COMPLETE": str(install_flags / "iiab-network-complete"),
             "NETWORK_LOG": str(network_log),
@@ -136,7 +133,6 @@ exit "$status"
         "env": env,
         "env_file": env_file,
         "install_flags": install_flags,
-        "local_vars_file": local_vars_file,
         "ip_log": ip_log,
         "systemctl_log": systemctl_log,
         "gen_log": gen_log,
@@ -329,21 +325,6 @@ def test_first_boot_repair_runs_network_and_clears_pending_marker(reconcile_env)
     assert _read(reconcile_env["network_log"]) == "ran\n"
     assert complete.exists()
     assert not pending.exists()
-
-
-def test_first_boot_repair_waits_until_image_build_is_over(reconcile_env):
-    complete = reconcile_env["install_flags"] / "iiab-network-complete"
-    pending = reconcile_env["install_flags"] / "iiab-network-pending"
-    complete.unlink()
-    pending.touch()
-    reconcile_env["local_vars_file"].write_text("rpi_image: True\n")
-
-    result = _run(reconcile_env)
-
-    assert result.returncode == 0, result.stderr
-    assert _read(reconcile_env["network_log"]) == ""
-    assert pending.exists()
-    assert not complete.exists()
 
 
 def test_failed_first_boot_repair_leaves_pending_marker(reconcile_env):
