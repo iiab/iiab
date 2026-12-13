@@ -14,6 +14,8 @@
 # dispatchers should block their own event loop.
 
 ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
+INSTALL_FLAGS_DIR=${IIAB_INSTALL_FLAGS_DIR:-/etc/iiab/install-flags}
+NETWORK_PENDING=${INSTALL_FLAGS_DIR}/iiab-network-pending
 [ -r "$ENV_FILE" ] || exit 0
 # shellcheck disable=SC1091
 . "$ENV_FILE"
@@ -31,6 +33,49 @@ esac
 device_missing() {
     [ "$1" != "none" ] && ! ip link show "$1" >/dev/null 2>&1
 }
+
+default_route_on() {
+    ip route show default 2>/dev/null |
+        awk -v iface="$1" '
+            $1 == "default" {
+                for (i = 1; i < NF; i++) {
+                    if ($i == "dev" && $(i + 1) == iface) {
+                        found = 1
+                    }
+                }
+            }
+            END { exit !found }
+        '
+}
+
+set_env_device() {
+    key=$1
+    value=$2
+
+    case "$value" in
+        ''|*[![:alnum:]_.:-]*) return 1 ;;
+    esac
+
+    if grep -q "^${key}=" "$ENV_FILE"; then
+        sed -i "s|^${key}=.*|${key}=${value}|" "$ENV_FILE"
+    else
+        printf '%s=%s\n' "$key" "$value" >> "$ENV_FILE"
+    fi
+}
+
+# Image builds can record a temporary device name. Once a real interface event
+# identifies the replacement, update iiab.env before the service regenerates
+# rules that embed device names. Only do this for the image marker; a normal
+# missing-device event still requires './iiab-network'.
+if [ -e "$NETWORK_PENDING" ] &&
+    [ "$iface" != "$wan" ] && [ "$iface" != "$lan" ] &&
+    [ -n "$iface" ] && ip link show "$iface" >/dev/null 2>&1; then
+    if default_route_on "$iface" && device_missing "$wan"; then
+        set_env_device IIAB_WAN_DEVICE "$iface" || exit 1
+    elif ! default_route_on "$iface" && device_missing "$lan"; then
+        set_env_device IIAB_LAN_DEVICE "$iface" || exit 1
+    fi
+fi
 
 # A stale iiab.env can name a build-only interface such as host0. In that
 # case, let the first real link event start the reconciler so it can report
