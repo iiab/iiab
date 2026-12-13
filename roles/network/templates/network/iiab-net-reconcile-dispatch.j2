@@ -13,18 +13,30 @@
 # not in the dispatcher: iptables and NGINX reloads can take longer than
 # dispatchers should block their own event loop.
 
-[ -r /etc/iiab/iiab.env ] || exit 0
+ENV_FILE=${IIAB_ENV_FILE:-/etc/iiab/iiab.env}
+[ -r "$ENV_FILE" ] || exit 0
 # shellcheck disable=SC1091
-. /etc/iiab/iiab.env
+. "$ENV_FILE"
 
 iface=${1:-${IFACE:-${interface:-}}}
 action=${2:-${STATE:-${reason:-}}}
+wan=${IIAB_WAN_DEVICE:-none}
+lan=${IIAB_LAN_DEVICE:-none}
 
 case "$action" in
     up|dhcp4-change|routable|BOUND|RENEW|REBIND|CARRIER|STATIC) ;;
     *) exit 0 ;;
 esac
 
-[ "$iface" = "${IIAB_WAN_DEVICE:-none}" ] || [ "$iface" = "${IIAB_LAN_DEVICE:-none}" ] || exit 0
+device_missing() {
+    [ "$1" != "none" ] && ! ip link show "$1" >/dev/null 2>&1
+}
 
-exec /bin/systemctl --no-block restart iiab-net-reconcile.service
+# A stale iiab.env can name a build-only interface such as host0. In that
+# case, let the first real link event start the reconciler so it can report
+# the mismatch instead of filtering the event out here.
+if [ "$iface" != "$wan" ] && [ "$iface" != "$lan" ]; then
+    device_missing "$wan" || device_missing "$lan" || exit 0
+fi
+
+exec "${IIAB_SYSTEMCTL:-/bin/systemctl}" --no-block restart iiab-net-reconcile.service

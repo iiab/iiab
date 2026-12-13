@@ -47,6 +47,14 @@ exit 0
 """,
     )
 
+    systemctl_log = tmp_path / "systemctl.log"
+    _write_script(
+        bindir / "systemctl",
+        """#!/bin/bash
+echo "$*" >> "$SYSTEMCTL_LOG"
+""",
+    )
+
     gen_log = tmp_path / "gen.log"
     _write_script(
         bindir / "iiab-gen-iptables",
@@ -93,6 +101,8 @@ exit "${REFRESH_STATUS:-0}"
                 bindir / "iiab-refresh-nginx-addresses"
             ),
             "IP_LOG": str(ip_log),
+            "SYSTEMCTL_LOG": str(systemctl_log),
+            "IIAB_SYSTEMCTL": str(bindir / "systemctl"),
             "GEN_LOG": str(gen_log),
             "IPTABLES_LOG": str(iptables_log),
             "REFRESH_LOG": str(refresh_log),
@@ -102,6 +112,7 @@ exit "${REFRESH_STATUS:-0}"
         "env": env,
         "env_file": env_file,
         "ip_log": ip_log,
+        "systemctl_log": systemctl_log,
         "gen_log": gen_log,
         "iptables_log": iptables_log,
         "refresh_log": refresh_log,
@@ -236,3 +247,44 @@ def test_missing_env_file_points_at_iiab_network(reconcile_env):
 
     assert result.returncode != 0
     assert "run './iiab-network'" in result.stderr
+
+
+def _run_dispatch(reconcile_env, iface, action, **env_overrides):
+    dispatch = reconcile_env["tmp"] / "dispatch.sh"
+    dispatch.write_text(DISPATCH.read_text())
+    dispatch.chmod(dispatch.stat().st_mode | stat.S_IXUSR)
+    env = reconcile_env["env"] | env_overrides
+    return subprocess.run(
+        [str(dispatch), iface, action],
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_dispatch_reconciles_when_recorded_device_is_missing(reconcile_env):
+    reconcile_env["env_file"].write_text(
+        "IIAB_LAN_DEVICE=br0\n"
+        "IIAB_WAN_DEVICE=host0\n"
+        "IIAB_GATEWAY_ENABLED=False\n"
+    )
+
+    result = _run_dispatch(
+        reconcile_env,
+        "eth0",
+        "dhcp4-change",
+        IP_MISSING="host0",
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert _read(reconcile_env["systemctl_log"]) == (
+        "--no-block restart iiab-net-reconcile.service\n"
+    )
+
+
+def test_dispatch_ignores_unrelated_event_when_recorded_devices_exist(reconcile_env):
+    result = _run_dispatch(reconcile_env, "wlan0", "up")
+
+    assert result.returncode == 0, result.stderr
+    assert _read(reconcile_env["systemctl_log"]) == ""
