@@ -14,25 +14,12 @@
     msg: "Running newer code on an old install please run: sudo ' ./runrole network --reinstall ' from {{ iiab_dir }}"
   when: ufw_shell.rc == 127
 
-- name: Generate UFW rule set
-  include_tasks: ufw.yml
-
-# UFW does not provide '*nat table' support out of the box.
-# Lever that behavour to allow iiab-gen-iptables to all
-# iiab-gen-iptables to manipulate just the '*nat table'
-- name: Start iiab-gen-iptables.service
+# cover images on firstboot - iiab-gen-iptables detects the active
+# gateways now service runs till flag iiab-network-complete is present
+- name: Enable iiab-gen-iptables.service
   systemd:
     name: iiab-gen-iptables.service
-    daemon_reload: yes
-    state: restarted
-
-- name: Restart tailscale when installed
-  systemd:
-    name: tailscaled.service
-    state: restarted
-  when: tailscale_installed is defined
-  #needs https://github.com/iiab/iiab/pull/4095
-  #when: tailscale_installed is defined and tailscale_enabled
+    enabled: yes
 
 - name: Restart wpa_supplicant service
   systemd:
@@ -48,29 +35,31 @@
     state: restarted
   when: wifi_up_down and can_be_ap and ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined and rpi_image is undefined
 
-- name: Waiting {{ hostapd_wait }} seconds for network to stabilize for ap0/wld0
-  shell: sleep {{ hostapd_wait }}
-  when: ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined
+# UFW does not provide MASQ directly
+  #when: captiveportal_enabled or iiab_gateway_enabled
+# would cover suppressing generating host0 in images
+# but the gateway detection added needs to seed $wan
+- name: Run /usr/bin/iiab-gen-iptables
+  command: /usr/bin/iiab-gen-iptables
+
+# The aboves takes a bit to load
+#- name: Waiting {{ hostapd_wait }} seconds for network to stabilize for ap0/wld0
+#  shell: sleep {{ hostapd_wait }}
+#  when: ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined
+
+- name: Restart tailscale when installed
+  systemd:
+    name: tailscaled.service
+    state: restarted
+  when: tailscale_installed is defined
+  #needs https://github.com/iiab/iiab/pull/4095
+  #when: tailscale_installed is defined and tailscale_enabled
 
 - name: Restart hostapd when WiFi is present but not when using WiFi as gateway
   systemd:
     name: hostapd
     state: restarted
   when: hostapd_enabled and not no_net_restart and rpi_image is undefined
-
-# 2022-07-22: @jvonau suggests commenting this out as: "we really don't touch
-# any of the config files... netplan.yml renames one file if it's a container
-# build like on MATE, could possibly skip netplan.yml in future or toss that in
-# the mix now and see what shakes up" [ok, but keep netplan.yml as is for now]
-# - name: Reload netplan for Wifi gateway on Ubuntu 18+
-#   shell: netplan apply
-#   when: wifi_up_down and is_ubuntu and netplan.stdout.find("yaml") != -1
-
-#- name: Start named service
-#  systemd:
-#    name: "{{ dns_service }}"
-#    state: restarted
-#  when: named_enabled and named_install
 
 - name: Stop Squid service
   systemd:
@@ -79,18 +68,6 @@
   async: 120
   when: squid_install or squid_installed is defined
 
-# - name: Stop DansGuardian
-#   systemd:
-#     name: dansguardian
-#     state: stopped
-#   when: dansguardian_install or dansguardian_installed is defined
-
-# - name: Restart DansGuardian service (dansguardian) except Ubuntu which needs reboot to activate
-#   systemd:
-#     name: dansguardian
-#     state: restarted
-#   when: dansguardian_enabled and dansguardian_install and ( not is_ubuntu and iiab_stage|int < 4 )
-
 # Squid get re-loaded with dispatcher.d
 - name: Restart Squid service ({{ proxy }})
   systemd:
@@ -98,22 +75,11 @@
     state: restarted
   when: squid_enabled and squid_install
 
-# - name: Restart Wondershaper service (wondershaper)
-#   systemd:
-#     name: wondershaper
-#     state: restarted
-#   when: wondershaper_enabled
-
+# need to announce new mDNS services
 - name: Restart Avahi service (avahi-daemon)
   systemd:
     name: avahi-daemon
     state: restarted
-  when: FQDN_changed | default(False)
-
-#netplan de-configures pre-created bridged interfaces
-#- name: Reload netplan when Wifi is not gateway on Ubuntu 18+
-#  shell: netplan apply
-#  when: not no_net_restart and is_ubuntu and netplan.stdout.find("yaml") != -1
 
 #- name: Waiting {{ hostapd_wait }} seconds for network to stabilize (dnsmasq will fail if br0 isn't in a 'up' state!)
 #  shell: sleep {{ hostapd_wait }}
@@ -133,6 +99,10 @@
 # Restart (not start) after enable_services.yml has written iiab.conf,
 # hosts.dnsmasq and dnsmasq-iiab: the dispatchers only start dnsmasq on an
 # interface-up transition, so they cannot reload config changed by this run.
+# https://github.com/iiab/iiab/blob/master/roles/captiveportal/tasks/enable-or-disable.yml#L123-L132
+# The network backends all restart, fire off the dispatchers when br0 comes online
+# the problem is iiab.env has not had the detected devices from computed_network.yml
+# written yet when iiab-gen-iptables restarts the dnsmasq service
 # bind-dynamic means this also works before br0 exists.
 - name: Restart dnsmasq so it reads the generated configuration
   systemd:

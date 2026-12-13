@@ -41,6 +41,13 @@ IPTABLES="/sbin/iptables -w 5"
 # netfilter-persistent saves the rule set to /etc/iptables/rules.v4
 IPTABLES_DATA=/etc/iptables.up.rules
 
+# Find the devices with a default route
+get_wan_devs() {
+    ip route show default 2>/dev/null | awk '$1=="default" { for(i=1;i<NF;i++) if($i=="dev" && !s[$(i+1)]++) print $(i+1) }'
+}
+
+# Create the chain if needed, then empty it.  The IIAB chains own every rule
+# this script generates.
 ensure_chain() {
     local chain=$1
     shift
@@ -103,29 +110,77 @@ captiveportal_var_value() {
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
+found=$(get_wan_devs)
 iiab_gateway_enabled=$IIAB_GATEWAY_ENABLED
 echo
 echo "Extracted 3 network vars from /etc/iiab/iiab.env :"
 echo
 echo "lan: $lan"
 echo "wan: $wan"
+echo "found: $found"
 echo "iiab_gateway_enabled: $iiab_gateway_enabled"
 echo
 lan_ip=$(iiab_var_value lan_ip)    # e.g. 10.10.10.10
 lan_netmask=$(iiab_var_value lan_netmask)
 
-gw_block_https=$(iiab_var_value gw_block_https)
-block_DNS=$(iiab_var_value block_DNS)
+ports_externally_visible=$(iiab_var_value ports_externally_visible)
 
+sshd_port=$(iiab_var_value sshd_port)
+gui_port=$(iiab_var_value gui_port)
+#nginx_port=$(iiab_var_value nginx_port)
+# handled in DOCKER chains and jumps
+#azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)100
+#azuracast_https_port=$(iiab_var_value azuracast_https_port)
+#azuracast_http_port=$(iiab_var_value azuracast_http_port)
+calibre_port=$(iiab_var_value calibre_port)
+calibreweb_port=$(iiab_var_value calibreweb_port)
+cups_port=$(iiab_var_value cups_port)
+jupyterhub_port=$(iiab_var_value jupyterhub_port)
+kiwix_port=$(iiab_var_value kiwix_port)
+kolibri_http_port=$(iiab_var_value kolibri_http_port)
+luanti_port=$(iiab_var_value luanti_port)
+mosquitto_port=$(iiab_var_value mosquitto_port)
+nodered_port=$(iiab_var_value nodered_port)
+sugarizer_port=$(iiab_var_value sugarizer_port)
+
+samba_udp_ports=$(iiab_var_value samba_udp_ports)
+samba_tcp_mports=$(iiab_var_value samba_tcp_mports)
+
+pbx_enabled=$(iiab_var_value pbx_enabled)
+pbx_http_port=$(iiab_var_value pbx_http_port)
+pbx_signaling_ports_chan_sip=$(iiab_var_value pbx_signaling_ports_chan_sip)
+pbx_signaling_ports_chan_pjsip=$(iiab_var_value pbx_signaling_ports_chan_pjsip)
+pbx_data_ports=$(iiab_var_value pbx_data_ports)
+
+transmission_enabled=$(iiab_var_value transmission_enabled)
+transmission_http_port=$(iiab_var_value transmission_http_port)
+transmission_peer_port=$(iiab_var_value transmission_peer_port)
+
+internetarchive_port=$(iiab_var_value internetarchive_port)
+internetarchive_enabled=$(iiab_var_value internetarchive_enabled)
+
+block_DNS=$(iiab_var_value block_DNS)
+#gw_block_https=$(iiab_var_value gw_block_https)
 squid_enabled=$(iiab_var_value squid_enabled)
 captiveportal_enabled=$(captiveportal_var_value captiveportal_enabled)
 captiveportal_log_probes=$(captiveportal_var_value captiveportal_log_probes)
 
-#ensure_chain IIAB-FORWARD -t filter
+echo -e "\nports_externally_visible: "$ports_externally_visible"\n"
+if ! [ "$ports_externally_visible" -eq "$ports_externally_visible" ] 2> /dev/null; then
+    echo "EXITING: an integer is required"
+    exit 1
+elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 5 ]; then
+    echo "EXITING: it must be in the range {0...5}"
+    exit 1
+fi
+
+# Default-deny forwarding.  This is a policy, so it survives the one-time
+# legacy flush below and applies to any packet that no chain accepts.
+#$IPTABLES -P FORWARD DROP
+
 ensure_chain IIAB-PREROUTING -t nat
 ensure_chain IIAB-POSTROUTING -t nat
 
-#ensure_jump FORWARD IIAB-FORWARD -t filter
 ensure_jump PREROUTING IIAB-PREROUTING -t nat
 ensure_jump POSTROUTING IIAB-POSTROUTING -t nat
 
@@ -133,48 +188,130 @@ ensure_jump POSTROUTING IIAB-POSTROUTING -t nat
 # (verify the resulting rule set by running 'iptables -t nat -L -v')
 # New to iptables?  Run/read 'man iptables' & 'man iptables-extensions'
 
-#if [ "$wan" != "none" ] && [ "$network_mode" != "Appliance" ]; then
-if [ "$wan" != "none" ]; then
-    if [ "$lan" != "none" ]; then
-        # Typically False, to keep client machines (e.g. students) off the Internet
-        if is_true "$iiab_gateway_enabled"; then
-            $IPTABLES -t nat -A IIAB-POSTROUTING -o $wan -j MASQUERADE
-        fi
+# set policies
+ufw default deny incoming
+ufw default deny outgoing
+ufw default reject routed
 
-        # 3 or 4 IP forwarding rules
-        # handled in UFW
-        #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+# use to prevent creation of dated backup files with ufw --force reset
+while ufw status numbered | grep -q '^\[ *[0-9]\+\]'; do
+    ufw --force delete 1 >/dev/null
+done
 
-        # HTTPS cannot be intercepted by the Captive Portal without breaking
-        # certificate validation. Reject external HTTPS promptly instead of
-        # allowing clients to wait for a connection timeout.
-        # HTTP probe traffic remains handled by the port-80 DNAT below.
-
-        # handled in ufw default routed reject policy
-        #if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
-        #    $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -p tcp --dport 443 \
-        #        -j REJECT --reject-with tcp-reset
-        #fi
-
-        # Allow outgoing LAN connections only when IIAB provides Internet to
-        # clients (iiab_gateway_enabled: True, the mode with MASQUERADE above).
-        # Without MASQUERADE, packets with RFC1918 sources cannot receive
-        # replies and connectivity probes time out. In offline appliance mode,
-        # these packets are rejected so the client fails fast and the captive
-        # portal (probe DNS diversion + port-80 DNAT) answers probes.
-        #if is_true "$iiab_gateway_enabled"; then
-        # LAN to WAN forward handled in UFW
-        #if is_true "$iiab_gateway_enabled"; then
-        #    $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -j ACCEPT
-        #else
-
-        # handled in ufw with routed default reject policy
-        #if ! is_true "$iiab_gateway_enabled"; then
-        #    $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -j REJECT --reject-with icmp-host-unreachable
-        #fi
-        # Don't forward from the outside to the inside - handled in UFW
-        #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
+do_wan() {
+    echo "Default gateway device: $wan"
+    # 0.0.0.0/0 means IPv4 only - without both
+    # 1 = ssh only
+    if [ "$ports_externally_visible" -ge 1 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port $sshd_port proto tcp
     fi
+
+    # combined IPv4 IPv6
+    # 2 = ssh + http-or-https (for Admin Console's box.lan/admin too)
+    if [ "$ports_externally_visible" -ge 2 ]; then
+        # For now this is implemented using Admin Console variable "gui_port" from:
+        # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
+        ufw allow in on $wan to any port $gui_port proto tcp
+    fi
+    if is_true "$transmission_enabled"; then
+        ufw allow in on $wan to any port $transmission_peer_port proto tcp
+    fi
+    if is_true "$internetarchive_enabled"; then
+        ufw allow in on $wan to any port $internetarchive_port proto tcp
+    fi
+
+    # 3 = ssh + http-or-https + common IIAB services
+    if [ "$ports_externally_visible" -ge 3 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port $calibre_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $calibreweb_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $jupyterhub_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $kiwix_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $kolibri_http_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $luanti_port proto udp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $mosquitto_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $nodered_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $sugarizer_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $cups_port proto tcp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $transmission_http_port proto tcp
+
+        if is_true "$pbx_enabled"; then
+            ufw allow in on $wan to any port $pbx_http_port proto tcp
+            ufw allow in on $wan to any port $pbx_signaling_ports_chan_sip proto udp
+            ufw allow in on $wan to any port $pbx_signaling_ports_chan_pjsip proto udp
+            ufw allow in on $wan to any port $pbx_data_ports proto udp
+        fi
+    fi
+
+    # 4 = ssh + http-or-https + common IIAB services + Samba
+    if [ "$ports_externally_visible" -ge 4 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port $samba_udp_ports proto udp
+        ufw allow in on $wan from 0.0.0.0/0 to any port $samba_tcp_mports proto tcp
+    fi
+
+    # 5 = all but databases
+    if [ "$ports_externally_visible" -eq 5 ]; then
+        for db_port in 111 3306 5432 5984; do
+            ufw deny in on "$wan" to any port "$db_port"
+        done
+        ufw allow in on "$wan"
+    fi
+    ufw allow out on $wan
+    # Typically False, to keep client machines (e.g. students) off the Internet
+    # Leave the full port of iiab-gen-iptables to ufw for now.
+    if [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+        ufw route allow in on $lan from $lan_ip/$lan_netmask out on $wan
+        $IPTABLES -t nat -A IIAB-POSTROUTING -o $wan -j MASQUERADE
+    fi
+}
+
+# AI corner case but might be applicable to offline
+# IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
+# in /etc/iiab/iiab.env (to force offline/appliance WAN behavior even if a physical cable is
+# plugged in), if [ -n "$found" ] will still open WAN ports on any interface with a default
+# route. If IIAB_WAN_DEVICE="none" should suppress WAN rules completely, change line:
+#if [ -n "$found" ]; then
+if [ "$wan" != "none" ] && [ -n "$found" ]; then
+    while IFS= read -r dev; do
+        [ -z "$dev" ] && continue
+        wan=$dev
+        do_wan
+    done <<< "$found"
+fi
+
+if [ "$lan" != "none" ]; then
+    ufw allow in on $lan
+    ufw allow out on $lan
+    # captiveportal needs forwarding also see https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
+    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
+
+    # 3 or 4 IP forwarding rules replaced with default REJECT policy
+    #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+    # HTTPS cannot be intercepted by the Captive Portal without breaking
+    # certificate validation. Reject external HTTPS promptly instead of
+    # allowing clients to wait for a connection timeout.
+    # HTTP probe traffic remains handled by the port-80 DNAT below.
+    # Covered with the REJECT policy but was used with squid and open internet
+    # to block https in a time way before https became the brower standard
+    #if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
+    #    $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -p tcp --dport 443 \
+    #        -j REJECT --reject-with tcp-reset
+    #fi
+    # Allow outgoing LAN connections only when IIAB provides Internet to
+    # clients (iiab_gateway_enabled: True, the mode with MASQUERADE above).
+    # Without MASQUERADE, packets with RFC1918 sources cannot receive
+    # replies and connectivity probes time out. In offline appliance mode,
+    # these packets are rejected so the client fails fast and the captive
+    # portal (probe DNS diversion + port-80 DNAT) answers probes.
+    # We only MASQ IPv4 iiab_lan_network is to be clear about from where
+    # deals with the filter table MASQ is dealt with in the nat table above
+    #if is_true "$iiab_gateway_enabled"; then
+    #    ufw route allow in on $lan from $lan_ip/$lan_netmask out on $wan
+    # REJECT policy
+    #else
+    #    $IPTABLES -A IIAB-FORWARD -i $lan -o $wan -j REJECT --reject-with icmp-host-unreachable
+    #fi
+    # Don't forward from the outside to the inside
+    #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
 fi
 
 # Redirect client DNS to the IIAB's dnsmasq.
@@ -200,7 +337,6 @@ if [ "$lan" != "none" ] && { ! is_true "$iiab_gateway_enabled" || is_true "$bloc
     $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p udp --dport 53 ! -d $lan_ip -j DNAT --to-destination $lan_ip:53
 fi
 
-# if [ "$HTTPCACHE_ON" == "True" ]; then    # Via /etc/iiab/iiab.env
 # While the portal is active (captiveportal_enabled and IIAB is NOT providing
 # Internet to client devices, i.e. iiab_gateway_enabled: False), divert
 # external LAN HTTP (port 80). This is needed for devices that resolve probes
@@ -217,11 +353,14 @@ if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_
     fi
     $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 \
         ! -d "$lan_ip" -j DNAT --to-destination "$lan_ip:80"
-fi
+#fi
 
-if is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
+# if [ "$HTTPCACHE_ON" == "True" ]; then    # Via /etc/iiab/iiab.env
+elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then     # Direct from default_vars.yml and local_vars.yml
     $IPTABLES -t nat -A IIAB-PREROUTING -i $lan -p tcp --dport 80 ! -d $lan_ip -j DNAT --to-destination $lan_ip:3128
 fi
+
+ufw --force enable
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
 # captiveportal role, so activate or remove its rendered dnsmasq fragment here.
