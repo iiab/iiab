@@ -1,18 +1,47 @@
 # On a fresh image, apt-daily and unattended-upgrades can hold the dpkg lock
-# during the first boot. Stop their timers for this run (they start again at
-# the next boot) and wait up to 10 minutes for a run already in progress.
+# during the first boot, and other maintenance jobs slow the install down.
+# Stop their timers for this run (they start again at the next boot, or when
+# a package upgrade restarts one), stop the jobs already running, and wait up
+# to 10 minutes for any other apt run.
 
-- name: Stop the apt-daily timers for this install (they start again at the next boot)
+- name: Stop the apt and maintenance timers for this install (they start again at the next boot)
   systemd:
     name: "{{ item }}"
     state: stopped
   loop:
     - apt-daily.timer
     - apt-daily-upgrade.timer
+    - apt-listchanges.timer
+    - man-db.timer
+    - plocate-updatedb.timer
+    - fstrim.timer
+    - e2scrub_all.timer
+    - phpsessionclean.timer
   failed_when: False
 
-# apt and dpkg take fcntl locks, which flock(1) does not see, so the wait
-# uses Python's fcntl.lockf.
+- name: Stop the apt-daily and maintenance jobs already running
+  systemd:
+    name: "{{ item }}"
+    state: stopped
+  loop:
+    - apt-daily.service
+    - man-db.service
+    - plocate-updatedb.service
+    - fstrim.service
+    - phpsessionclean.service
+  failed_when: False
+
+# Stopping apt-daily-upgrade.service would only stop its wrapper script, as the
+# unit signals its main process alone. unattended-upgrades itself stops after
+# its current step when it gets SIGTERM, so it is sent that directly.
+- name: Ask a running unattended-upgrades to stop after its current step
+  command: pkill --signal TERM --full '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)'
+  register: uu_stop
+  changed_when: uu_stop.rc == 0
+  failed_when: False
+
+# apt and dpkg take POSIX record locks (fcntl F_SETLK), which flock does not
+# see, so the wait uses Python's fcntl.lockf.
 - name: Wait up to 10 minutes for the dpkg lock to be released
   command:
     argv:
