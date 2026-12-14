@@ -41,6 +41,22 @@ IPTABLES="/sbin/iptables -w 5"
 # netfilter-persistent saves the rule set to /etc/iptables/rules.v4
 IPTABLES_DATA=/etc/iptables.up.rules
 
+# Find the devices with a default route
+default_route_devs() {
+    ip route show default 2>/dev/null |
+        awk '
+            $1 == "default" {
+                for (i = 1; i < NF; i++) {
+                    if ($i == "dev" && !seen[$(i + 1)]++) {
+                        print $(i + 1)
+                        found = 1
+                    }
+                }
+            }
+            END { exit !found }
+        '
+}
+
 # Create the chain if needed, then empty it.  The IIAB chains own every rule
 # this script generates.
 ensure_chain() {
@@ -105,12 +121,14 @@ captiveportal_var_value() {
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
+found=$(default_route_devs)
 iiab_gateway_enabled=$IIAB_GATEWAY_ENABLED
 echo
 echo "Extracted 3 network vars from /etc/iiab/iiab.env :"
 echo
 echo "lan: $lan"
 echo "wan: $wan"
+echo "found: $found"
 echo "iiab_gateway_enabled: $iiab_gateway_enabled"
 echo
 lan_ip=$(iiab_var_value lan_ip)    # e.g. 10.10.10.10
@@ -190,7 +208,9 @@ while ufw status numbered | grep -q '^\[ *[0-9]\+\]'; do
     ufw --force delete 1 >/dev/null
 done
 
-if [ "$wan" != "none" ]; then
+while IFS= read -r dev; do
+    echo "Default gateway device: $dev"
+    wan=$dev
     ufw allow out on $wan
 
     # 0.0.0.0/0 means IPv4 only - without both
@@ -247,7 +267,7 @@ if [ "$wan" != "none" ]; then
             ufw deny in on "$wan" to any port "$db_port"
         done
     fi
-fi
+done < <(default_route_devs)
 
 if [ "$lan" != "none" ]; then
     ufw allow out on $lan
