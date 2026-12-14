@@ -14,19 +14,6 @@
     msg: "Running newer code on an old install please run: sudo ' ./runrole network --reinstall ' from {{ iiab_dir }}"
   when: ufw_shell.rc == 127
 
-- name: Generate UFW rule set
-  include_tasks: ufw.yml
-
-# UFW does not provide '*nat table' support out of the box.
-# Lever that behavour to allow iiab-gen-iptables to
-# manipulate the '*nat table'
-- name: Enable and Restart iiab-gen-iptables.service
-  systemd:
-    name: iiab-gen-iptables.service
-    enabled: yes
-    daemon_reload: yes
-    state: restarted
-
 - name: Restart tailscale when installed
   systemd:
     name: tailscaled.service
@@ -49,9 +36,15 @@
     state: restarted
   when: wifi_up_down and can_be_ap and ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined and rpi_image is undefined
 
-- name: Waiting {{ hostapd_wait }} seconds for network to stabilize for ap0/wld0
-  shell: sleep {{ hostapd_wait }}
-  when: ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined
+# UFW does not provide MASQ directly
+- name: Run /usr/bin/iiab-gen-iptables
+  when: captiveportal_enabled or iiab_gateway_enabled
+  command: /usr/bin/iiab-gen-iptables
+
+# The aboves takes a bit to load
+#- name: Waiting {{ hostapd_wait }} seconds for network to stabilize for ap0/wld0
+#  shell: sleep {{ hostapd_wait }}
+#  when: ansible_facts.ap0 is undefined and ansible_facts.wld0 is undefined
 
 - name: Restart hostapd when WiFi is present but not when using WiFi as gateway
   systemd:
