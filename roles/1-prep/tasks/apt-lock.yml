@@ -1,8 +1,9 @@
 # On a fresh image, apt-daily and unattended-upgrades can hold the dpkg lock
 # during the first boot, and other maintenance jobs slow the install down.
 # Stop their timers for this run (they start again at the next boot, or when
-# a package upgrade restarts one), stop the jobs already running, and wait up
-# to 10 minutes for any other apt run.
+# a package upgrade restarts one), stop the maintenance jobs already running,
+# let a running unattended-upgrades finish, and wait up to 10 minutes for any
+# other apt run.
 
 - name: Stop the apt and maintenance timers for this install (they start again at the next boot)
   systemd:
@@ -31,14 +32,35 @@
     - phpsessionclean.service
   failed_when: False
 
-# Stopping apt-daily-upgrade.service would only stop its wrapper script, as the
-# unit signals its main process alone. unattended-upgrades itself stops after
-# its current step when it gets SIGTERM, so it is sent that directly.
-- name: Ask a running unattended-upgrades to stop after its current step
-  command: pkill --signal TERM --full '^/usr/bin/python3 /usr/bin/unattended-upgrade( |$)'
-  register: uu_stop
-  changed_when: uu_stop.rc == 0
-  failed_when: False
+# apt-daily-upgrade.service is left running (KillMode=process: a stop ends only
+# its wrapper script). The updates unattended-upgrades installs are ones the
+# install needs anyway, and with the timers stopped no new run starts, so this
+# waits for it with no time limit.
+- name: Wait for a running unattended-upgrades to finish (on a new image this can take a long time)
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import subprocess, time
+        def running():
+            try:
+                state = subprocess.run(["systemctl", "is-active", "apt-daily-upgrade.service"],
+                                       capture_output=True, text=True).stdout.strip()
+            except OSError:
+                state = ""
+            if state in ("active", "activating", "deactivating"):
+                return True
+            try:
+                with open("/var/run/unattended-upgrades.pid") as f:
+                    pid = int(f.read())
+                with open("/proc/%d/cmdline" % pid, "rb") as f:
+                    return b"unattended-upgrade" in f.read()
+            except (OSError, ValueError):
+                return False
+        while running():
+            time.sleep(10)
+  changed_when: False
 
 # apt and dpkg take POSIX record locks (fcntl F_SETLK), which flock does not
 # see, so the wait uses Python's fcntl.lockf.
