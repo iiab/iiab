@@ -40,7 +40,10 @@ set -e
 IPTABLES="/sbin/iptables -w 5"
 # netfilter-persistent saves the rule set to /etc/iptables/rules.v4
 IPTABLES_DATA=/etc/iptables.up.rules
-
+BEFORE_RULES="/etc/ufw/before.rules"
+# Build dynamic NAT rules for /etc/ufw/before.rules
+NAT_RULES=""
+FWD_RULES=""
 # Find the devices with a default route
 get_wan_devs() {
     ip route show default 2>/dev/null | awk '$1=="default" { for(i=1;i<NF;i++) if($i=="dev" && !s[$(i+1)]++) print $(i+1) }'
@@ -165,9 +168,15 @@ do_wan() {
 
     # Typically False, to keep client machines (e.g. students) off the Internet
     # Leave the full port of iiab-gen-iptables to ufw for now.
+    # Explicitly drop unsolicited WAN -> LAN forwarding
     if [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+        ufw route deny in on "$wan" out on "$lan" comment 'iiab-gen-iptables'
         ufw route allow in on $lan from {{ iiab_lan_network }} out on $wan comment 'iiab-gen-iptables'
         NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
+    fi
+    # Fast-reject external HTTPS when offline/captive-portal is active (or gw_block_https is True)
+    if [ "$lan" != "none" ] && is_true "$gw_block_https"; then
+        ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
     fi
 }
 
@@ -282,7 +291,12 @@ for db_port in 111 3306 5432 5984; do
 done
 
 # Build dynamic NAT rules for /etc/ufw/before.rules
-NAT_RULES=""
+if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+    while IFS= read -r dev; do
+        [ -z "$dev" ] && continue
+        NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
+    done <<< "$found"
+fi
 
 # AI corner case but might be applicable to offline
 # IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
@@ -373,7 +387,7 @@ elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then
     NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
 fi
 
-BEFORE_RULES="/etc/ufw/before.rules"
+#Strip any previous IIAB NAT block from /etc/ufw/before.rules
 sed -i '/^# BEGIN IIAB NAT$/,/^# END IIAB NAT$/d' "$BEFORE_RULES"
 
 # Inject the updated *nat block if any NAT rules are active
