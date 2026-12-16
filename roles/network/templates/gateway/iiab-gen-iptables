@@ -167,17 +167,17 @@ do_wan() {
     #ufw allow out on $wan comment 'iiab-gen-iptables'
 
     if [ "$lan" != "none" ]; then
-        #AI alternate to below
-        #if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
-        # Fast-reject external HTTPS when offline/captive-portal is active (or gw_block_https is True)
-        if is_true "captiveportal_enabled" || is_true "$gw_block_https"; then
-            ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
-        fi
         # Explicitly drop unsolicited WAN -> LAN forwarding
         ufw route deny in on "$wan" out on "$lan" comment 'iiab-gen-iptables'
 
+        # Block external HTTPS in gateway mode if gw_block_https is enabled
+        # (Offline mode already rejects all routed TCP with tcp-reset via default policy)
+        if is_true "$iiab_gateway_enabled" && is_true "$gw_block_https"; then
+            ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+        fi
+
         # Typically False, to keep client machines (e.g. students) off the Internet
-        # Allow LAN -> WAN forwarding only in gateway mode (must come AFTER reject/deny)
+        # Allow LAN -> WAN forwarding only in gateway mode
         if is_true "$iiab_gateway_enabled"; then
             ufw route allow in on "$lan" from {{ iiab_lan_network }} out on "$wan" comment 'iiab-gen-iptables'
         fi
