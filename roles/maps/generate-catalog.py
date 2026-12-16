@@ -108,6 +108,14 @@ vector_tiles = {
         'medium res' osm, up to zoom level 11
       """)
     },
+    6: {
+      "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z06.pmtiles",
+      "details": fix_multiline_spacing("""
+        EXPERIMENTAL
+
+        'low res' osm, up to zoom level 6 (with some enhancements)
+      """)
+    },
     # NOTE: We will pass this into maps.black as if it's the OpenStreetMap data, even though
     # it's Natural Earth. They're both in the OpenMapTiles schema. The OSM and NE variants of
     # the "Natural" style we use are compatible, with just some zoom range differences (which
@@ -129,7 +137,7 @@ vector_tiles = {
         'skeleton' osm, up to zoom level 1
       """)
     },
-  }, ["1-ci", "nat-z8", 11, 14]),
+  }, ["1-ci", 6, "nat-z8", 11, 14]),
 }
 
 satellite_tiles = {
