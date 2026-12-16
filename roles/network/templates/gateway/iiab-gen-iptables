@@ -126,6 +126,7 @@ if ! echo "$found" | grep -q "$wan"; then
         if ! [ "$line" = "$wan" ]; then
             echo "updating iiab.env with $line"
             sed -i "s|^IIAB_WAN_DEVICE=.*|IIAB_WAN_DEVICE=$line|" /etc/iiab/iiab.env
+            wan="$line"
             break
         fi
     done <<< "$found"
@@ -212,6 +213,10 @@ while read -r num; do
     ufw --force delete "$num" >/dev/null
 done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
 
+for db_port in 111 3306 5432 5984; do
+    ufw deny to any port "$db_port" comment 'iiab-gen-iptables'
+done
+
 do_wan() {
     echo "Default gateway device: $wan"
     # 0.0.0.0/0 means IPv4 only - without both
@@ -252,14 +257,14 @@ do_wan() {
             ufw allow in on $wan to any port $pbx_http_port proto tcp comment 'iiab-gen-iptables'
             ufw allow in on $wan to any port $pbx_signaling_ports_chan_sip proto udp comment 'iiab-gen-iptables'
             ufw allow in on $wan to any port $pbx_signaling_ports_chan_pjsip proto udp comment 'iiab-gen-iptables'
-            ufw allow in on $wan to any port $pbx_data_ports proto udp comment 'iiab-gen-iptables'
+            ufw allow in on $wan to any port "$pbx_data_ports" proto udp comment 'iiab-gen-iptables'
         fi
     fi
 
     # 4 = ssh + http-or-https + common IIAB services + Samba
     if [ "$ports_externally_visible" -ge 4 ]; then
-        ufw allow in on $wan from 0.0.0.0/0 to any port $samba_udp_ports proto udp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $samba_tcp_mports proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_udp_ports" proto udp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_tcp_mports" proto tcp comment 'iiab-gen-iptables'
     fi
 
     # 5 = all but databases
@@ -294,7 +299,7 @@ if [ "$lan" != "none" ]; then
     ufw allow in on $lan comment 'iiab-gen-iptables'
     #ufw allow out on $lan comment 'iiab-gen-iptables'
     # captiveportal needs forwarding also see https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
-    sed -i 's/#net\/ipv4\/ip_forward=1/net\/ipv4\/ip_forward=1/' /etc/ufw/sysctl.conf
+    sed -i -E 's/^#\s*(net\/ipv4\/ip_forward\s*=\s*1)/\1/' /etc/ufw/sysctl.conf
 
     # 3 or 4 IP forwarding rules replaced with default REJECT policy
     #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -325,10 +330,6 @@ if [ "$lan" != "none" ]; then
     # Don't forward from the outside to the inside
     #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
 fi
-
-for db_port in 111 3306 5432 5984; do
-    ufw deny to any port "$db_port" comment 'iiab-gen-iptables'
-done
 
 # Redirect client DNS to the IIAB's dnsmasq.
 # This is a DNAT, not a block: the client still believes it asked its own
