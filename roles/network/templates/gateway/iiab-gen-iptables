@@ -107,6 +107,70 @@ captiveportal_var_value() {
     echo "$value"
 }
 
+do_wan() {
+    echo "Default gateway device: $wan"
+    # 0.0.0.0/0 means IPv4 only - without both
+    # 1 = ssh only
+    if [ "$ports_externally_visible" -ge 1 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port $sshd_port proto tcp comment 'iiab-gen-iptables'
+    fi
+
+    # combined IPv4 IPv6
+    # 2 = ssh + http-or-https (for Admin Console's box.lan/admin too)
+    if [ "$ports_externally_visible" -ge 2 ]; then
+        # For now this is implemented using Admin Console variable "gui_port" from:
+        # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
+        ufw allow in on $wan to any port $gui_port proto tcp comment 'iiab-gen-iptables'
+    fi
+    if is_true "$transmission_enabled"; then
+        ufw allow in on $wan to any port $transmission_peer_port proto tcp comment 'iiab-gen-iptables'
+    fi
+    if is_true "$internetarchive_enabled"; then
+        ufw allow in on $wan to any port $internetarchive_port proto tcp comment 'iiab-gen-iptables'
+    fi
+
+    # 3 = ssh + http-or-https + common IIAB services
+    if [ "$ports_externally_visible" -ge 3 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port $calibre_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $calibreweb_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $jupyterhub_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $kiwix_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $kolibri_http_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $luanti_port proto udp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $mosquitto_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $nodered_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $sugarizer_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $cups_port proto tcp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port $transmission_http_port proto tcp comment 'iiab-gen-iptables'
+
+        if is_true "$pbx_enabled"; then
+            ufw allow in on $wan to any port $pbx_http_port proto tcp comment 'iiab-gen-iptables'
+            ufw allow in on $wan to any port $pbx_signaling_ports_chan_sip proto udp comment 'iiab-gen-iptables'
+            ufw allow in on $wan to any port $pbx_signaling_ports_chan_pjsip proto udp comment 'iiab-gen-iptables'
+            ufw allow in on $wan to any port "$pbx_data_ports" proto udp comment 'iiab-gen-iptables'
+        fi
+    fi
+
+    # 4 = ssh + http-or-https + common IIAB services + Samba
+    if [ "$ports_externally_visible" -ge 4 ]; then
+        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_udp_ports" proto udp comment 'iiab-gen-iptables'
+        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_tcp_mports" proto tcp comment 'iiab-gen-iptables'
+    fi
+
+    # 5 = all but databases
+    if [ "$ports_externally_visible" -eq 5 ]; then
+        ufw allow in on "$wan" from 0.0.0.0/0 comment 'iiab-gen-iptables'
+    fi
+    #ufw allow out on $wan comment 'iiab-gen-iptables'
+
+    # Typically False, to keep client machines (e.g. students) off the Internet
+    # Leave the full port of iiab-gen-iptables to ufw for now.
+    if [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+        ufw route allow in on $lan from {{ iiab_lan_network }} out on $wan comment 'iiab-gen-iptables'
+        NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
+    fi
+}
+
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
@@ -219,70 +283,6 @@ done
 
 # Build dynamic NAT rules for /etc/ufw/before.rules
 NAT_RULES=""
-
-do_wan() {
-    echo "Default gateway device: $wan"
-    # 0.0.0.0/0 means IPv4 only - without both
-    # 1 = ssh only
-    if [ "$ports_externally_visible" -ge 1 ]; then
-        ufw allow in on $wan from 0.0.0.0/0 to any port $sshd_port proto tcp comment 'iiab-gen-iptables'
-    fi
-
-    # combined IPv4 IPv6
-    # 2 = ssh + http-or-https (for Admin Console's box.lan/admin too)
-    if [ "$ports_externally_visible" -ge 2 ]; then
-        # For now this is implemented using Admin Console variable "gui_port" from:
-        # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
-        ufw allow in on $wan to any port $gui_port proto tcp comment 'iiab-gen-iptables'
-    fi
-    if is_true "$transmission_enabled"; then
-        ufw allow in on $wan to any port $transmission_peer_port proto tcp comment 'iiab-gen-iptables'
-    fi
-    if is_true "$internetarchive_enabled"; then
-        ufw allow in on $wan to any port $internetarchive_port proto tcp comment 'iiab-gen-iptables'
-    fi
-
-    # 3 = ssh + http-or-https + common IIAB services
-    if [ "$ports_externally_visible" -ge 3 ]; then
-        ufw allow in on $wan from 0.0.0.0/0 to any port $calibre_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $calibreweb_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $jupyterhub_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $kiwix_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $kolibri_http_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $luanti_port proto udp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $mosquitto_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $nodered_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $sugarizer_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $cups_port proto tcp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port $transmission_http_port proto tcp comment 'iiab-gen-iptables'
-
-        if is_true "$pbx_enabled"; then
-            ufw allow in on $wan to any port $pbx_http_port proto tcp comment 'iiab-gen-iptables'
-            ufw allow in on $wan to any port $pbx_signaling_ports_chan_sip proto udp comment 'iiab-gen-iptables'
-            ufw allow in on $wan to any port $pbx_signaling_ports_chan_pjsip proto udp comment 'iiab-gen-iptables'
-            ufw allow in on $wan to any port "$pbx_data_ports" proto udp comment 'iiab-gen-iptables'
-        fi
-    fi
-
-    # 4 = ssh + http-or-https + common IIAB services + Samba
-    if [ "$ports_externally_visible" -ge 4 ]; then
-        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_udp_ports" proto udp comment 'iiab-gen-iptables'
-        ufw allow in on $wan from 0.0.0.0/0 to any port "$samba_tcp_mports" proto tcp comment 'iiab-gen-iptables'
-    fi
-
-    # 5 = all but databases
-    if [ "$ports_externally_visible" -eq 5 ]; then
-        ufw allow in on "$wan" from 0.0.0.0/0 comment 'iiab-gen-iptables'
-    fi
-    #ufw allow out on $wan comment 'iiab-gen-iptables'
-
-    # Typically False, to keep client machines (e.g. students) off the Internet
-    # Leave the full port of iiab-gen-iptables to ufw for now.
-    if [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
-        ufw route allow in on $lan from {{ iiab_lan_network }} out on $wan comment 'iiab-gen-iptables'
-        NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
-    fi
-}
 
 # AI corner case but might be applicable to offline
 # IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
