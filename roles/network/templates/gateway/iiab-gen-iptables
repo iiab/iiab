@@ -166,17 +166,21 @@ do_wan() {
     fi
     #ufw allow out on $wan comment 'iiab-gen-iptables'
 
-    # Typically False, to keep client machines (e.g. students) off the Internet
-    # Leave the full port of iiab-gen-iptables to ufw for now.
-    # Explicitly drop unsolicited WAN -> LAN forwarding
-    if [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+    if [ "$lan" != "none" ]; then
+        #AI alternate to below
+        #if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
+        # Fast-reject external HTTPS when offline/captive-portal is active (or gw_block_https is True)
+        if is_true "captiveportal_enabled" || is_true "$gw_block_https"; then
+            ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+        fi
+        # Explicitly drop unsolicited WAN -> LAN forwarding
         ufw route deny in on "$wan" out on "$lan" comment 'iiab-gen-iptables'
-        ufw route allow in on $lan from {{ iiab_lan_network }} out on $wan comment 'iiab-gen-iptables'
-        NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
-    fi
-    # Fast-reject external HTTPS when offline/captive-portal is active (or gw_block_https is True)
-    if [ "$lan" != "none" ] && is_true "$gw_block_https"; then
-        ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+
+        # Typically False, to keep client machines (e.g. students) off the Internet
+        # Allow LAN -> WAN forwarding only in gateway mode (must come AFTER reject/deny)
+        if is_true "$iiab_gateway_enabled"; then
+            ufw route allow in on "$lan" from {{ iiab_lan_network }} out on "$wan" comment 'iiab-gen-iptables'
+        fi
     fi
 }
 
@@ -245,7 +249,7 @@ internetarchive_port=$(iiab_var_value internetarchive_port)
 internetarchive_enabled=$(iiab_var_value internetarchive_enabled)
 
 block_DNS=$(iiab_var_value block_DNS)
-#gw_block_https=$(iiab_var_value gw_block_https)
+gw_block_https=$(iiab_var_value gw_block_https)
 squid_enabled=$(iiab_var_value squid_enabled)
 captiveportal_enabled=$(captiveportal_var_value captiveportal_enabled)
 captiveportal_log_probes=$(captiveportal_var_value captiveportal_log_probes)
@@ -314,6 +318,7 @@ fi
 if [ "$lan" != "none" ]; then
     ufw allow in on $lan comment 'iiab-gen-iptables'
     #ufw allow out on $lan comment 'iiab-gen-iptables'
+
     # captiveportal needs forwarding also see https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
     # enabled here to ensure ufw doesn't turn sysctl value off
     sed -i -E 's/^#\s*(net\/ipv4\/ip_forward\s*=\s*1)/\1/' /etc/ufw/sysctl.conf
