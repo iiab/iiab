@@ -116,6 +116,50 @@
 #   args:
 #     chdir: "{{ azuracast_host_dir }}"
 
+# Ansible's systemd module tolerates chroots (it warns and skips state
+# changes), but Docker's installer relies on systemctl to start dockerd.
+# Image tests like the "10 min" unittest build run IIAB in a plain chroot, so
+# install Docker and start dockerd directly there before running the installer.
+- name: AzuraCast - Check whether Docker CLI is installed (chroot)
+  command: docker --version
+  register: _ac_docker_cli
+  changed_when: false
+  failed_when: false
+  when: ansible_facts.is_chroot | default(false)
+
+- name: AzuraCast - Install Docker packages without systemd (chroot)
+  command: /bin/bash docker.sh install-docker
+  args:
+    chdir: "{{ azuracast_host_dir }}"
+  environment:
+    NO_AUTOSTART: "1"
+  when:
+    - ansible_facts.is_chroot | default(false)
+    - _ac_docker_cli.rc | default(0) != 0
+
+- name: AzuraCast - Check whether Docker daemon is running (chroot)
+  command: docker info
+  register: _ac_docker_daemon
+  changed_when: false
+  failed_when: false
+  when: ansible_facts.is_chroot | default(false)
+
+- name: AzuraCast - Start Docker daemon directly in chroot
+  shell: |
+    nohup dockerd >/tmp/azuracast-dockerd.log 2>&1 </dev/null &
+    for _ in $(seq 1 60); do
+      if docker info >/dev/null 2>&1; then
+        exit 0
+      fi
+      sleep 1
+    done
+    cat /tmp/azuracast-dockerd.log >&2
+    exit 1
+  changed_when: false
+  when:
+    - ansible_facts.is_chroot | default(false)
+    - _ac_docker_daemon.rc | default(0) != 0
+
 - name: AzuraCast - Run the installer
   shell: "yes '' | /bin/bash docker.sh install"
   args:
