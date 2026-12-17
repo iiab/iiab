@@ -203,8 +203,8 @@ def get_new_extract_paths(extract_name):
                 # does not start it again (if the server still has that date).
                 # Newest first: an unfinished download of the current date is
                 # never left for an older one.
-                # TODO: with another rectangle, pmtiles starts again, but with
-                # the old date. The .resume journal has no rectangle to compare.
+                # TODO: with another rectangle, pmtiles starts again, but with the
+                # old date. The .resume journal keeps track of the last rectangle used.
                 for partial in sorted(TMP_DIR.glob(f"{region_extract_type}.*.full-region.{extract_name}.pmtiles"), reverse=True):
                     old_date = partial.name.split('.')[1]
                     if old_date == date:
@@ -272,9 +272,10 @@ def get_region_files_for_fqr(fqr_dir):
                 continue
         yield full_path, region_extract_type, date
 
-def yes_no(prompt, noninteractive=False, noninteractive_response=None):
-    if noninteractive:
-        return noninteractive_response
+def yes_no(prompt, opt_yes=False):
+    if opt_yes:
+        return True
+
     while True:
         # The prompt goes to stderr like the other messages (input() would
         # write it to stdout)
@@ -309,7 +310,7 @@ def list_files(root):
 
 # Main functions
 
-def delete_extract(extract_name, noninteractive):
+def delete_extract(extract_name, opt_yes):
     """
     Delete the Full Quality Region named `extract_name` if it exists, and the
     files of an unfinished download of it.
@@ -328,7 +329,7 @@ def delete_extract(extract_name, noninteractive):
         for path in partials:
             log(f"* {path}")
         log()
-        if yes_no("Confirm delete?", noninteractive, True):
+        if yes_no("Confirm delete?", opt_yes):
             for path in partials:
                 path.unlink(missing_ok=True)
 
@@ -372,7 +373,7 @@ def delete_extract(extract_name, noninteractive):
     list_files(fqr_dir)
     log()
 
-    if not yes_no("Confirm delete?", noninteractive, True):
+    if not yes_no("Confirm delete?", opt_yes):
         return
 
     if fqr_dir.parent != HOSTING_DIR or fqr_dir.name != f"{extract_name}.fqr":
@@ -432,7 +433,8 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
         if proc is not None:
             proc.send_signal(signum)
     # The handlers come first, so that no signal is lost while pmtiles starts
-    handlers = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
+    # `signal.signal` returns the previous handler for that signal, so here we set new signals while holding on to the originals
+    original_handlers = {sig: signal.signal(sig, forward) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
         proc = subprocess.Popen(cmd, stdout=pipe, stderr=pipe, text=True)
         # A signal that came before pmtiles started (pmtiles ignores a second one)
@@ -440,17 +442,18 @@ def run_pmtiles(paths, new_fqr, dry_run=False, progress_json=False, download_thr
             proc.send_signal(signals[0])
         stdout, _ = proc.communicate()
     finally:
-        for sig, handler in handlers.items():
+        # Put the original handlers back in place
+        for sig, handler in original_handlers.items():
             signal.signal(sig, handler)
     return (signals[0] if signals else None), proc.returncode, stdout
 
-def create_extract(new_fqr, extract_name, progress_json, download_threads, noninteractive):
+def create_extract(new_fqr, extract_name, progress_json, download_threads, opt_yes):
     # Check for conflicts with existing data. We do this here to save time on the estimate.
     check_for_conflicts(new_fqr, extract_name)
 
     extract_paths = get_new_extract_paths(extract_name)
     # Get a download estimate and give users a chance to back out.
-    if not noninteractive and not approve_download_size(new_fqr, extract_paths):
+    if not approve_download_size(new_fqr, extract_paths, opt_yes):
         sys.exit(1)
 
     # Now that we're ready to go, lock it.
@@ -473,6 +476,10 @@ def create_extract(new_fqr, extract_name, progress_json, download_threads, nonin
         if returncode == 3 or (stop_signal and returncode in (0, -stop_signal)):
             log("Download paused. Run the same command again to resume.")
             sys.exit(3)
+        if returncode == -9:
+            # Don't add this special error message for file size estimates because I don't expect that part to run out of memory.
+            log(f"Region download failed: pmtiles failed with signal -9 (SIGKILL). This might mean that you ran out of memory.")
+            sys.exit(1)
         if returncode < 0:
             log(f"Region download failed: signal {-returncode} stopped pmtiles.")
             sys.exit(1)
@@ -573,7 +580,10 @@ def get_estimates(new_fqr, extract_paths):
     return extract_sizes
 
 
-def approve_download_size(new_fqr, extract_paths):
+def approve_download_size(new_fqr, extract_paths, opt_yes):
+    if opt_yes:
+        return True
+
     # pmtiles continues an unfinished download only for the same rectangle
     previous_download = any(paths["download"].exists() for paths in extract_paths.values())
     PREVIOUS_DOWNLOAD_WARNING = (
