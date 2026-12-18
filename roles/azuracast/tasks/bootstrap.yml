@@ -25,13 +25,21 @@
 - name: Diagnose unreachable AzuraCast CLI
   shell: |
     set +e
-    echo '--- docker ps ---'
-    env -u XDG_RUNTIME_DIR docker ps -a --no-trunc
-    echo '--- docker inspect ---'
-    env -u XDG_RUNTIME_DIR docker inspect azuracast
-    echo '--- docker exec ---'
-    env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast /bin/sh -c \
-      'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php; /usr/local/bin/azuracast_cli --help'
+    probe() {
+      label=$1
+      shift
+      printf '%s\n' "--- ${label} ---" >&2
+      "$@" >&2
+      printf 'rc=%s\n' "$?" >&2
+    }
+    probe 'docker ps' env -u XDG_RUNTIME_DIR docker ps -a --no-trunc
+    probe 'docker inspect' sh -c 'env -u XDG_RUNTIME_DIR docker inspect azuracast | sed -n "1,80p"'
+    probe 'docker exec true' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast /bin/true
+    probe 'docker exec shell' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast \
+      /bin/sh -c 'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php'
+    probe 'docker exec CLI' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast \
+      /usr/local/bin/azuracast_cli --help
+    exit 0
   register: _ac_cli_diagnostics
   changed_when: false
   failed_when: false
