@@ -17,10 +17,38 @@
   command: /usr/local/bin/iiab-azuracast-cli azuracast:account:list
   register: _ac_accounts
   until: _ac_accounts.rc == 0
-  retries: 120
+  retries: 1
   delay: 5
   changed_when: false
   failed_when: false
+
+- name: Diagnose unreachable AzuraCast CLI
+  shell: |
+    set +e
+    probe() {
+      label=$1
+      shift
+      output=$("$@" 2>&1)
+      rc=$?
+      output=$(printf '%s' "$output" | tr '\n' ' ' | cut -c 1-1000)
+      printf '%s rc=%s output=%s\n' "$label" "$rc" "$output"
+    }
+    probe 'docker exec true' env -u XDG_RUNTIME_DIR docker exec -i \
+      --user=azuracast --workdir=/ azuracast /bin/true
+    probe 'docker exec shell' env -u XDG_RUNTIME_DIR docker exec -i \
+      --user=azuracast --workdir=/ azuracast \
+      /bin/sh -c 'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php'
+    probe 'docker exec CLI' env -u XDG_RUNTIME_DIR docker exec -i \
+      --user=azuracast --workdir=/ azuracast /usr/local/bin/azuracast_cli --help
+  register: _ac_cli_diagnostics
+  changed_when: false
+  failed_when: false
+  when: _ac_accounts.rc != 0
+
+- name: Report unreachable AzuraCast CLI diagnostics
+  debug:
+    var: _ac_cli_diagnostics.stdout
+  when: _ac_accounts.rc != 0
 
 - name: Fail if AzuraCast's CLI is unreachable
   fail:
