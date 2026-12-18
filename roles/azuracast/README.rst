@@ -43,7 +43,7 @@ Three conveniences for boxes where nobody on site can administer AzuraCast:
 
 * **No setup wizard.**  With ``azuracast_provision: True`` (the default), IIAB creates AzuraCast's first administrator, an API key, the stations and their playlists during install, and marks setup complete.  Credentials are written to ``/etc/iiab/azuracast-admin.txt`` (root only).
 * **Clean listener URLs.**  ``http://box.lan/radio/`` is a one-page listener view with a play button per channel, plus a ``.m3u`` for each.  Streams are served from ``http://box.lan/radio/listen/<short_name>/radio.mp3``, so listeners never see AzuraCast's 5-digit station ports.  (IIAB reads each station's real default mount point, so a renamed mount still works.)  ``http://box.lan/radio/admin`` redirects to the AzuraCast console.
-* **Self-healing.**  ``iiab-radio-healthcheck.timer`` runs every ``azuracast_health_interval`` (default ``5min``), restarts the container or the stations when they stop answering, and writes ``/radio/status.json`` for the listener page.  Set ``azuracast_health_webhook_url`` to POST failures to an SMS/WhatsApp gateway.
+* **Self-healing.**  ``iiab-radio-healthcheck.timer`` runs every ``azuracast_health_interval`` (default ``5min``), waits for ``azuracast_health_failure_threshold`` consecutive failures (default ``2``), restarts the container or the stations when they stop answering, and writes ``/radio/status.json`` for the listener page.  Set ``azuracast_health_webhook_url`` to notify an SMS/WhatsApp gateway when the health state changes.
 
 Declare channels in ``/etc/iiab/local_vars.yml``::
 

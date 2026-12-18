@@ -89,18 +89,59 @@
         chdir: "{{ azuracast_host_dir }}"
       changed_when: true
 
-    - name: Write AzuraCast admin credentials to a root-only file
-      template:
-        src: azuracast-admin.txt.j2
-        dest: "{{ azuracast_admin_credentials_file }}"
-        owner: root
-        group: root
-        mode: '0600'
-      no_log: true
+- name: Check for AzuraCast's bootstrap credential files
+  stat:
+    path: "{{ item.path }}"
+  loop:
+    - path: "{{ azuracast_api_key_file }}"
+      name: API key
+    - path: "{{ azuracast_admin_password_file }}"
+      name: admin password
+  loop_control:
+    label: "{{ item.name }}"
+  register: _ac_bootstrap_secret_files
 
-    - name: Report where AzuraCast's admin credentials are stored
-      debug:
-        msg: "AzuraCast admin credentials: {{ azuracast_admin_credentials_file }}"
+- name: Read AzuraCast API key for the credentials file
+  slurp:
+    src: "{{ azuracast_api_key_file }}"
+  register: _ac_credentials_api_key_raw
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Read AzuraCast admin password for the credentials file
+  slurp:
+    src: "{{ azuracast_admin_password_file }}"
+  register: _ac_credentials_password_raw
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Set AzuraCast credentials for the credentials file
+  set_fact:
+    azuracast_api_key: "{{ _ac_credentials_api_key_raw.content | b64decode | trim }}"
+    azuracast_admin_password: "{{ _ac_credentials_password_raw.content | b64decode | trim }}"
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Write AzuraCast admin credentials to a root-only file
+  template:
+    src: azuracast-admin.txt.j2
+    dest: "{{ azuracast_admin_credentials_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Remove the bootstrap environment after credentials are recorded
+  file:
+    path: "{{ azuracast_bootstrap_env_file }}"
+    state: absent
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Report where AzuraCast's admin credentials are stored
+  debug:
+    msg: "AzuraCast admin credentials: {{ azuracast_admin_credentials_file }}"
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
 
 - name: Note that existing AzuraCast accounts were left alone
   debug:

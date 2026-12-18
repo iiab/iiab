@@ -1,12 +1,12 @@
 #!/bin/sh
 # Managed by IIAB role "azuracast".
-# Run AzuraCast's CLI in a fresh container because docker exec cannot isolate
-# the container root filesystem inside a plain chroot.
+# Use docker exec in production.  Plain-chroot image builds use a fresh
+# container because docker exec cannot isolate the container root filesystem.
 set -e
 
-image_tag=$(sed -n 's/^AZURACAST_VERSION=//p' "{{ azuracast_host_dir }}/.env" | tail -n 1)
-: "${image_tag:=stable}"
-
+{% if ansible_facts.is_chroot | default(false) | bool %}
+image=$(docker inspect --format '{% raw %}{{.Config.Image}}{% endraw %}' azuracast)
+: "${image:?AzuraCast container image is unavailable}"
 exec env -u XDG_RUNTIME_DIR docker run --rm \
     --network container:azuracast \
     --volumes-from azuracast \
@@ -14,12 +14,25 @@ exec env -u XDG_RUNTIME_DIR docker run --rm \
     --env-file "{{ azuracast_host_dir }}/.env" \
     -e MYSQL_HOST=127.0.0.1 \
     -e REDIS_HOST=127.0.0.1 \
-    -e "INIT_ADMIN_EMAIL=${INIT_ADMIN_EMAIL:-}" \
-    -e "INIT_ADMIN_PASSWORD=${INIT_ADMIN_PASSWORD:-}" \
-    -e "INIT_ADMIN_API_KEY=${INIT_ADMIN_API_KEY:-}" \
-    -e "INIT_BASE_URL=${INIT_BASE_URL:-}" \
-    -e "INIT_INSTANCE_NAME=${INIT_INSTANCE_NAME:-}" \
+    -e INIT_ADMIN_EMAIL \
+    -e INIT_ADMIN_PASSWORD \
+    -e INIT_ADMIN_API_KEY \
+    -e INIT_BASE_URL \
+    -e INIT_INSTANCE_NAME \
     --user=azuracast \
     --workdir=/ \
     --entrypoint=/usr/local/bin/azuracast_cli \
-    "ghcr.io/azuracast/azuracast:${image_tag}" "$@"
+    "$image" "$@"
+{% else %}
+exec env -u XDG_RUNTIME_DIR docker exec \
+    --env MYSQL_HOST=127.0.0.1 \
+    --env REDIS_HOST=127.0.0.1 \
+    --env INIT_ADMIN_EMAIL \
+    --env INIT_ADMIN_PASSWORD \
+    --env INIT_ADMIN_API_KEY \
+    --env INIT_BASE_URL \
+    --env INIT_INSTANCE_NAME \
+    --user=azuracast \
+    --workdir=/ \
+    azuracast /usr/local/bin/azuracast_cli "$@"
+{% endif %}
