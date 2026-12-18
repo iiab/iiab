@@ -9,13 +9,13 @@
 # This firewall variable must be an integer {0...5} as follows:                #
 #                                                                              #
 #   0 = none                                                                   #
-#   1 = ssh only                                                               #
-#   2 = ssh + http-or-https (for Admin Console's box.lan/admin too)            #
-#   3 = ssh + http-or-https + common IIAB services  <--  THIS IS THE DEFAULT   #
-#   4 = ssh + http-or-https + common IIAB services + Samba                     #
+#   1 = only IPv4 ssh                                                          #
+#   2 = both IPv4 & IPv6 http-or-https (for Admin Console's box.lan/admin too) #
+#   3 = only IPv4 ssh + http-or-https + common IIAB services <--  DEFAULT      #
+#   4 = only IPv4 ssh + http-or-https + common IIAB services + Samba           #
 #   5 = all but databases                                                      #
 #                                                                              #
-# Then enable it with iptables by running: cd /opt/iiab/iiab; ./iiab-network   #
+# Then enable it with UFW by running: cd /opt/iiab/iiab; ./iiab-network        #
 #                                                                              #
 ################################################################################
 
@@ -39,16 +39,16 @@ set -e
 # updating the ruleset at the same time.
 IPTABLES="/sbin/iptables -w 5"
 # netfilter-persistent saves the rule set to /etc/iptables/rules.v4
-IPTABLES_DATA=/etc/iptables.up.rules
+#IPTABLES_DATA=/etc/iptables.up.rules
 BEFORE_RULES="/etc/ufw/before.rules"
 # Build dynamic NAT rules for /etc/ufw/before.rules
-NAT_RULES=""
-FWD_RULES=""
+NAT_PRE=""
+NAT_POST=""
 # Find the devices with a default route
 get_wan_devs() {
     ip route show default 2>/dev/null | awk '$1=="default" { for(i=1;i<NF;i++) if($i=="dev" && !s[$(i+1)]++) print $(i+1) }'
 }
-
+# let these linger around
 # Create the chain if needed, then empty it.  The IIAB chains own every rule
 # this script generates.
 ensure_chain() {
@@ -184,6 +184,27 @@ do_wan() {
     fi
 }
 
+do_nat() {
+    #Strip any previous IIAB NAT block from /etc/ufw/before.rules
+    sed -i '/^# BEGIN IIAB NAT$/,/^# END IIAB NAT$/d' "$BEFORE_RULES"
+
+    # Inject the updated *nat block
+    {
+        echo "# BEGIN IIAB NAT"
+        echo "*nat"
+        echo ":PREROUTING ACCEPT [0:0]"
+        echo ":POSTROUTING ACCEPT [0:0]"
+        echo ":IIAB-PREROUTING - [0:0]"
+        echo ":IIAB-POSTROUTING - [0:0]"
+        echo "-A PREROUTING -j IIAB-PREROUTING"
+        echo "-A POSTROUTING -j IIAB-POSTROUTING"
+        printf "%b" "$NAT_PRE"
+        printf "%b" "$NAT_POST"
+        echo "COMMIT"
+        echo "# END IIAB NAT"
+    } >> "$BEFORE_RULES"
+}
+
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
@@ -267,17 +288,16 @@ fi
 # legacy flush below and applies to any packet that no chain accepts.
 #$IPTABLES -P FORWARD DROP
 
-ufw disable > /dev/null
-# the above was the fix for dup'ed rules 
 #ensure_chain PREROUTING -t nat
 #ensure_chain POSTROUTING -t nat
-
-#ensure_jump PREROUTING IIAB-PREROUTING -t nat
-#ensure_jump POSTROUTING IIAB-POSTROUTING -t nat
 
 # FIRST MATCH WINS - establish iptable rules, starting at the top:
 # (verify the resulting rule set by running 'iptables -t nat -L -v')
 # New to iptables?  Run/read 'man iptables' & 'man iptables-extensions'
+
+# AI says it's the other way with reload
+#ufw disable > /dev/null
+# the above was the fix for dup'ed rules
 
 # set policies
 ufw default deny incoming > /dev/null
@@ -300,7 +320,7 @@ done
 if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
     while IFS= read -r dev; do
         [ -z "$dev" ] && continue
-        NAT_RULES="${NAT_RULES}-A POSTROUTING -o ${dev} -j MASQUERADE\n"
+        NAT_POST="${NAT_POST}-A IIAB-POSTROUTING -o ${dev} -j MASQUERADE\n"
     done <<< "$found"
 fi
 
@@ -374,8 +394,8 @@ fi
 # The redirect requires a LAN: in appliance mode (lan=none) there are no
 # clients to divert, and iptables would reject the rules.
 if [ "$lan" != "none" ] && { ! is_true "$iiab_gateway_enabled" || is_true "$block_DNS"; }; then
-    NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p tcp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
-    NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p udp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
+    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
+    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p udp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
 fi
 
 # While the portal is active (captiveportal_enabled and IIAB is NOT providing
@@ -388,30 +408,25 @@ fi
 # DNAT change together.
 if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_gateway_enabled"; then
     if is_true "$captiveportal_log_probes"; then
-        NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p tcp --dport 80 -m conntrack --ctstate NEW ! -d ${lan_ip} -j LOG --log-prefix \"WWW-ATTEMPT: \"\n"
+        NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 -m conntrack --ctstate NEW ! -d ${lan_ip} -j LOG --log-prefix \"WWW-ATTEMPT: \"\n"
     fi
-    NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:80\n"
+    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:80\n"
 elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then
-    NAT_RULES="${NAT_RULES}-A PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
+    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
 fi
 
-#Strip any previous IIAB NAT block from /etc/ufw/before.rules
-sed -i '/^# BEGIN IIAB NAT$/,/^# END IIAB NAT$/d' "$BEFORE_RULES"
+# solely to remove jumps from running kernel to prevent dupilcate rules
+# appearing - on reboot the rules are loaded from UFW
+while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
+    $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
+done
+while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
+    $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
+done
 
-# Inject the updated *nat block if any NAT rules are active
-if [ -n "$NAT_RULES" ]; then
-    {
-        echo "# BEGIN IIAB NAT"
-        echo "*nat"
-        echo ":PREROUTING ACCEPT [0:0]"
-        echo ":POSTROUTING ACCEPT [0:0]"
-        printf "%b" "$NAT_RULES"
-        echo "COMMIT"
-        echo "# END IIAB NAT"
-    } >> "$BEFORE_RULES"
-fi
-
+do_nat
 ufw --force enable
+ufw reload
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
 # captiveportal role, so activate or remove its rendered dnsmasq fragment here.
