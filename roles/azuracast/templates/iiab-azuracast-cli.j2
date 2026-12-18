@@ -1,6 +1,25 @@
 #!/bin/sh
 # Managed by IIAB role "azuracast".
-# Run AzuraCast's CLI inside its Docker container, without a TTY.
+# Run AzuraCast's CLI in a fresh container because docker exec cannot isolate
+# the container root filesystem inside a plain chroot.
 set -e
 
-exec env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast --workdir=/ azuracast /usr/local/bin/azuracast_cli "$@"
+image_tag=$(sed -n 's/^AZURACAST_VERSION=//p' "{{ azuracast_host_dir }}/.env" | tail -n 1)
+: "${image_tag:=stable}"
+
+exec env -u XDG_RUNTIME_DIR docker run --rm \
+    --network container:azuracast \
+    --volumes-from azuracast \
+    --env-file "{{ azuracast_host_dir }}/azuracast.env" \
+    --env-file "{{ azuracast_host_dir }}/.env" \
+    --add-host mariadb:127.0.0.1 \
+    --add-host redis:127.0.0.1 \
+    -e "INIT_ADMIN_EMAIL=${INIT_ADMIN_EMAIL:-}" \
+    -e "INIT_ADMIN_PASSWORD=${INIT_ADMIN_PASSWORD:-}" \
+    -e "INIT_ADMIN_API_KEY=${INIT_ADMIN_API_KEY:-}" \
+    -e "INIT_BASE_URL=${INIT_BASE_URL:-}" \
+    -e "INIT_INSTANCE_NAME=${INIT_INSTANCE_NAME:-}" \
+    --user=azuracast \
+    --workdir=/ \
+    --entrypoint=/usr/local/bin/azuracast_cli \
+    "ghcr.io/azuracast/azuracast:${image_tag}" "$@"

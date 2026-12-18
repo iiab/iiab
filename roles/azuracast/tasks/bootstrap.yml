@@ -17,46 +17,10 @@
   command: /usr/local/bin/iiab-azuracast-cli azuracast:account:list
   register: _ac_accounts
   until: _ac_accounts.rc == 0
-  retries: 1
+  retries: 120
   delay: 5
   changed_when: false
   failed_when: false
-
-- name: Diagnose unreachable AzuraCast CLI
-  shell: |
-    set +e
-    probe() {
-      label=$1
-      shift
-      output=$("$@" 2>&1)
-      rc=$?
-      output=$(printf '%s' "$output" | tr '\n' ' ' | cut -c 1-1000)
-      printf '%s rc=%s output=%s\n' "$label" "$rc" "$output"
-    }
-    probe 'docker ps' sh -c \
-      'env -u XDG_RUNTIME_DIR docker ps -a --no-trunc | head -n 10'
-    probe 'docker inspect' sh -c \
-      'env -u XDG_RUNTIME_DIR docker inspect azuracast | grep -E "\"(Image|Name|WorkingDir|Status)\"" | head -n 20'
-    probe 'docker run shell' env -u XDG_RUNTIME_DIR docker run --rm \
-      --user=azuracast --workdir=/ --entrypoint=/bin/sh \
-      ghcr.io/azuracast/azuracast:stable \
-      -c 'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php'
-    probe 'docker exec true' env -u XDG_RUNTIME_DIR docker exec -i \
-      --user=azuracast --workdir=/ azuracast /bin/true
-    probe 'docker exec shell' env -u XDG_RUNTIME_DIR docker exec -i \
-      --user=azuracast --workdir=/ azuracast \
-      /bin/sh -c 'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php'
-    probe 'docker exec CLI' env -u XDG_RUNTIME_DIR docker exec -i \
-      --user=azuracast --workdir=/ azuracast /usr/local/bin/azuracast_cli --help
-  register: _ac_cli_diagnostics
-  changed_when: false
-  failed_when: false
-  when: _ac_accounts.rc != 0
-
-- name: Report unreachable AzuraCast CLI diagnostics
-  debug:
-    var: _ac_cli_diagnostics.stdout
-  when: _ac_accounts.rc != 0
 
 - name: Fail if AzuraCast's CLI is unreachable
   fail:
@@ -120,13 +84,7 @@
         set -a
         . "{{ azuracast_bootstrap_env_file }}"
         set +a
-        exec env -u XDG_RUNTIME_DIR docker exec -i --workdir=/ \
-            -e INIT_ADMIN_EMAIL="$INIT_ADMIN_EMAIL" \
-            -e INIT_ADMIN_PASSWORD="$INIT_ADMIN_PASSWORD" \
-            -e INIT_ADMIN_API_KEY="$INIT_ADMIN_API_KEY" \
-            -e INIT_BASE_URL="$INIT_BASE_URL" \
-            -e INIT_INSTANCE_NAME="$INIT_INSTANCE_NAME" \
-            --user=azuracast azuracast /usr/local/bin/azuracast_cli azuracast:setup --load-fixtures
+        exec /usr/local/bin/iiab-azuracast-cli azuracast:setup --load-fixtures
       args:
         chdir: "{{ azuracast_host_dir }}"
       changed_when: true
