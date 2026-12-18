@@ -72,6 +72,7 @@ if ! systemctl is-active --quiet azuracast 2>/dev/null; then
     DETAIL="azuracast service is not active"
 else
     if ! cd "$HOST_DIR" 2>/dev/null; then
+        FAILURE_COUNT=$((FAILURE_COUNT + 1))
         DETAIL="missing $HOST_DIR"
     else
         if ! docker info >/dev/null 2>&1; then
@@ -164,13 +165,14 @@ if [ "$OK" = 0 ]; then
     logger -t "$LOG_TAG" "ok${DETAIL:+ ($DETAIL)}"
 else
     logger -t "$LOG_TAG" "FAILED: ${DETAIL:-unknown}"
-    if [ "$SUPPRESSED" = 0 ] &&
-       [ -n "$WEBHOOK" ] &&
-       [ "$CURRENT_STATE" != "$PREVIOUS_STATE" ] &&
-       [ "$CURRENT_STATE" != "unknown" ]; then
-        curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
-            -d "$JSON" "$WEBHOOK" >/dev/null 2>&1 || true
-    fi
+fi
+
+if [ "$SUPPRESSED" = 0 ] &&
+   [ -n "$WEBHOOK" ] &&
+   [ "$CURRENT_STATE" != "$PREVIOUS_STATE" ] &&
+   { [ "$CURRENT_STATE" = "failed" ] || [ "$PREVIOUS_STATE" = "failed" ]; }; then
+    curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
+        -d "$JSON" "$WEBHOOK" >/dev/null 2>&1 || true
 fi
 
 exit 0
