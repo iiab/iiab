@@ -107,6 +107,80 @@
       - podman
     state: absent
 
+- name: AzuraCast - Check whether Docker CLI is installed
+  command: docker --version
+  register: _ac_docker_cli
+  changed_when: false
+  failed_when: false
+
+- name: AzuraCast - Check Docker repository for the Ubuntu release
+  uri:
+    url: "https://download.docker.com/linux/ubuntu/dists/{{ ansible_facts.distribution_release }}/Release"
+    method: HEAD
+    status_code: [200, 404]
+  register: _ac_docker_repo
+  changed_when: false
+  failed_when: false
+  when:
+    - ansible_facts.distribution == "Ubuntu"
+    - _ac_docker_cli.rc != 0
+
+- name: AzuraCast - Select a supported Docker Ubuntu repository release
+  set_fact:
+    _ac_docker_repo_release: >-
+      {{ ansible_facts.distribution_release
+         if (_ac_docker_repo.status | default(404)) == 200
+         else azuracast_docker_repo_fallback_release }}
+  when:
+    - _ac_docker_repo is defined
+    - not (_ac_docker_repo.skipped | default(false))
+
+- name: AzuraCast - Install Docker from a supported Ubuntu repository
+  when:
+    - _ac_docker_repo_release is defined
+    - _ac_docker_repo_release != ansible_facts.distribution_release
+  block:
+    - name: AzuraCast - Create Docker APT keyring directory
+      file:
+        path: /etc/apt/keyrings
+        state: directory
+        mode: "0755"
+
+    - name: AzuraCast - Install Docker APT signing key
+      get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: AzuraCast - Configure Docker APT repository
+      apt_repository:
+        repo: >-
+          deb [signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu
+          {{ _ac_docker_repo_release }} stable
+        filename: docker
+
+    - name: AzuraCast - Install Docker packages without starting the daemon
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-buildx-plugin
+          - docker-compose-plugin
+        state: present
+        update_cache: true
+        policy_rc_d: 101
+
+- name: AzuraCast - Start Docker service after fallback installation
+  service:
+    name: docker
+    state: started
+  when:
+    - not (ansible_facts.is_chroot | default(false))
+    - _ac_docker_repo_release is defined
+    - _ac_docker_repo_release != ansible_facts.distribution_release
+
 # 2022-09-28: "yes 'Y'" toggled whatever it found in /opt/azuracast/.env (e.g.
 # AZURACAST_VERSION=stable from templates/prod.env.j2) to the opposite (e.g.
 # AZURACAST_VERSION=latest).  Let's not modify /opt/azuracast/.env unless nec!
@@ -120,12 +194,6 @@
 # changes), but Docker's installer relies on systemctl to start dockerd.
 # Image tests like the "10 min" unittest build run IIAB in a plain chroot, so
 # install Docker and start dockerd directly there before running the installer.
-- name: AzuraCast - Check whether Docker CLI is installed (chroot)
-  command: docker --version
-  register: _ac_docker_cli
-  changed_when: false
-  failed_when: false
-  when: ansible_facts.is_chroot | default(false)
 
 - name: AzuraCast - Install Docker packages without systemd (chroot)
   command: /bin/bash docker.sh install-docker
@@ -136,6 +204,7 @@
   when:
     - ansible_facts.is_chroot | default(false)
     - _ac_docker_cli.rc | default(0) != 0
+    - _ac_docker_repo_release | default(ansible_facts.distribution_release) == ansible_facts.distribution_release
 
 - name: AzuraCast - Check whether Docker daemon is running (chroot)
   command: docker info
