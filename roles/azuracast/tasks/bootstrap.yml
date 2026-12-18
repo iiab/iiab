@@ -17,38 +17,10 @@
   command: /usr/local/bin/iiab-azuracast-cli azuracast:account:list
   register: _ac_accounts
   until: _ac_accounts.rc == 0
-  retries: 1
+  retries: 120
   delay: 5
   changed_when: false
   failed_when: false
-
-- name: Diagnose unreachable AzuraCast CLI
-  shell: |
-    set +e
-    probe() {
-      label=$1
-      shift
-      printf '%s\n' "--- ${label} ---" >&2
-      "$@" >&2
-      printf 'rc=%s\n' "$?" >&2
-    }
-    probe 'docker ps' env -u XDG_RUNTIME_DIR docker ps -a --no-trunc
-    probe 'docker inspect' sh -c 'env -u XDG_RUNTIME_DIR docker inspect azuracast | sed -n "1,80p"'
-    probe 'docker exec true' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast /bin/true
-    probe 'docker exec shell' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast \
-      /bin/sh -c 'id; pwd; ls -ld /var/azuracast/www /usr/local/bin/azuracast_cli; command -v php'
-    probe 'docker exec CLI' env -u XDG_RUNTIME_DIR docker exec -i --user=azuracast azuracast \
-      /usr/local/bin/azuracast_cli --help
-    exit 0
-  register: _ac_cli_diagnostics
-  changed_when: false
-  failed_when: false
-  when: _ac_accounts.rc != 0
-
-- name: Report unreachable AzuraCast CLI diagnostics
-  debug:
-    var: _ac_cli_diagnostics
-  when: _ac_accounts.rc != 0
 
 - name: Fail if AzuraCast's CLI is unreachable
   fail:
@@ -112,7 +84,7 @@
         set -a
         . "{{ azuracast_bootstrap_env_file }}"
         set +a
-        exec env -u XDG_RUNTIME_DIR docker exec -i \
+        exec env -u XDG_RUNTIME_DIR docker exec -i --workdir=/ \
             -e INIT_ADMIN_EMAIL="$INIT_ADMIN_EMAIL" \
             -e INIT_ADMIN_PASSWORD="$INIT_ADMIN_PASSWORD" \
             -e INIT_ADMIN_API_KEY="$INIT_ADMIN_API_KEY" \
