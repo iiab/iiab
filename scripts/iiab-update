@@ -73,17 +73,6 @@
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
         if [[ $1 == "-f" || $1 == "--fast" ]]; then
-            echo -e "\e[4mChecking if an older version of 'library' (formerly 'xklb') exists...\e[0m"
-            if pipx list | grep -q 'xklb'; then
-                echo -e "\e[4mOlder version 'xklb' detected. Now running: pipx uninstall xklb\e[0m"
-                pipx uninstall xklb
-            fi
-            echo -e "\e[4mNow running: pipx uninstall library    # THIS ALSO UNINSTALLS yt-dlp\e[0m\n"
-            pipx uninstall library || true
-            echo -e "\n\e[4mNow running: pipx install library      # THIS ALSO INSTALLS yt-dlp\e[0m\n"
-            pipx install library
-            echo -e "\n\e[4mNow running: yt-dlp --version\e[0m\n"
-            yt-dlp --version
             # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
             # "nightly" release: https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
             #
@@ -103,6 +92,13 @@
                 systemctl stop calibre-web
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
+                # lb (library) and yt-dlp come from requirements.txt, into the venv:
+                # keep library up to date there.
+                if [[ -x $calibreweb_venv/bin/lb ]]; then
+                    echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
+                    "$calibreweb_venv/bin/pip" install --upgrade -c requirements.txt library --prefer-binary --retries 10 --timeout 60 > /dev/null \
+                        || echo "library could not be upgraded"
+                fi
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
                 "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
                 # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
@@ -123,6 +119,24 @@
                 esac
                 echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
                 systemctl restart calibre-web
+                # Link lb and yt-dlp for the command line, then remove the pipx
+                # copies of earlier installs.
+                if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+                    ln -sf "$calibreweb_venv/bin/lb" /usr/local/bin/lb
+                    ln -sf "$calibreweb_venv/bin/yt-dlp" /usr/local/bin/yt-dlp
+                    if command -v pipx > /dev/null; then
+                        for p in library xklb; do
+                            if pipx list --short 2> /dev/null | grep -q "^$p "; then
+                                echo -e "\e[4mNow running: pipx uninstall $p\e[0m\n"
+                                pipx uninstall $p || echo "pipx uninstall $p failed"
+                            fi
+                        done
+                    fi
+                    echo -e "\e[4mNow running: /usr/local/bin/yt-dlp --version\e[0m\n"
+                    /usr/local/bin/yt-dlp --version
+                else
+                    echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
+                fi
             fi
         else
             cd /opt/iiab/iiab
