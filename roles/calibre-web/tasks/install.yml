@@ -130,25 +130,7 @@
 - name: If Calibre-Web is being enhanced with audio/video "books" too, install/upgrade additional prereqs -- SEE https://github.com/iiab/calibre-web/wiki
   shell: |
     if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
-        apt install ffmpeg pipx -y
-        if lb --version; then
-            if pipx list | grep -q 'xklb'; then
-                pipx uninstall xklb
-                pipx install library
-            else
-                pipx reinstall library
-            fi
-        else
-            pipx install library
-        fi
-        ln -sf /root/.local/bin/lb /usr/local/bin/lb
-        if [ -f /root/.local/share/pipx/venvs/library/bin/yt-dlp ]; then
-            ln -sf /root/.local/share/pipx/venvs/library/bin/yt-dlp /usr/local/bin/yt-dlp
-        elif [ -f /root/.local/pipx/venvs/library/bin/yt-dlp ]; then
-            ln -sf /root/.local/pipx/venvs/library/bin/yt-dlp /usr/local/bin/yt-dlp
-        else
-            echo "ERROR: yt-dlp NOT FOUND"
-        fi
+        apt install ffmpeg -y
         # Calibre-Web runs scripts/lb-wrapper from its own checkout, and its
         # scripts/yt-dlp-updater installs the latest yt-dlp "nightly" release:
         # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
@@ -175,6 +157,31 @@
 # /usr/local/calibre-web-py3/.venv/bin/python3 /usr/local/calibre-web-py3/cps.py -p /library/calibre-web/config/app.db
 # https://pip.pypa.io/en/stable/user_guide/#requirements-files
 # https://pip.pypa.io/en/latest/reference/requirements-file-format/
+
+# lb (library) and yt-dlp come from requirements.txt, into the venv above.
+# Keep library up to date there, link lb and yt-dlp for the command line (their
+# docs are in {{ calibreweb_venv_path }}/share, readable without root), then
+# remove the pipx copies of earlier installs.
+- name: Upgrade library in {{ calibreweb_venv_path }}, link lb and yt-dlp from there into /usr/local/bin, and remove pipx's copies of library (and xklb)
+  shell: |
+    set -e
+    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
+        if [ -x {{ calibreweb_venv_path }}/bin/lb ] && [ -x {{ calibreweb_venv_path }}/bin/yt-dlp ]; then
+            {{ calibreweb_venv_path }}/bin/pip install --upgrade --prefer-binary --retries 10 --timeout 60 -c {{ calibreweb_src_path }}/requirements.txt library \
+                || echo "WARNING: library could not be upgraded"
+            ln -sf {{ calibreweb_venv_path }}/bin/lb /usr/local/bin/lb
+            ln -sf {{ calibreweb_venv_path }}/bin/yt-dlp /usr/local/bin/yt-dlp
+            if command -v pipx > /dev/null; then
+                for p in library xklb; do
+                    if pipx list --short 2> /dev/null | grep -q "^$p "; then
+                        pipx uninstall $p || echo "WARNING: pipx uninstall $p failed"
+                    fi
+                done
+            fi
+        else
+            echo "ERROR: lb or yt-dlp NOT FOUND in {{ calibreweb_venv_path }}/bin, pipx's copy (if any) is kept"
+        fi
+    fi
 
 - name: Install /etc/systemd/system/calibre-web.service from template
   template:
