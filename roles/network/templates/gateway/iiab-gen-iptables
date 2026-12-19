@@ -125,10 +125,10 @@ do_wan() {
         # https://github.com/iiab/iiab/blob/master/roles/0-init/tasks/main.yml#L87-L95
         ufw allow in on $wan to any port $gui_port proto tcp comment 'iiab-gen-iptables'
     fi
-    if is_true "$transmission_enabled"; then
+    if is_true "$transmission_enabled" && [ "ports_externally_visible" -ge 1 ]; then
         ufw allow in on $wan to any port $transmission_peer_port proto tcp comment 'iiab-gen-iptables'
     fi
-    if is_true "$internetarchive_enabled"; then
+    if is_true "$internetarchive_enabled" && [ "ports_externally_visible" -ge 1 ]; then
         ufw allow in on $wan to any port $internetarchive_port proto tcp comment 'iiab-gen-iptables'
     fi
 
@@ -171,7 +171,8 @@ do_wan() {
         ufw route deny in on "$wan" out on "$lan" comment 'iiab-gen-iptables'
 
         # Block external HTTPS in gateway mode if gw_block_https is enabled
-        # (Offline mode already rejects all routed TCP with tcp-reset via default policy)
+        # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
+        # explicitly so clients fail fast instead of retrying (captive portal).
         if is_true "$iiab_gateway_enabled" && is_true "$gw_block_https"; then
             ufw route reject in on "$lan" out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
         fi
@@ -180,6 +181,10 @@ do_wan() {
         # Allow LAN -> WAN forwarding only in gateway mode
         if is_true "$iiab_gateway_enabled"; then
             ufw route allow in on "$lan" from {{ iiab_lan_network }} out on "$wan" comment 'iiab-gen-iptables'
+        else
+            # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
+            # explicitly so clients fail fast instead of retrying (captive portal).
+            ufw route reject in on "$lan" from {{ iiab_lan_network }} out on "$wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
         fi
     fi
 }
@@ -218,7 +223,10 @@ echo "wan: $wan"
 echo "found: $found"
 echo "iiab_gateway_enabled: $iiab_gateway_enabled"
 echo
-if ! echo "$found" | grep -q "$wan"; then
+
+# Claude 1
+#if ! echo "$found" | grep -q "$wan"; then
+if [ -n "$found" ] && ! printf '%s\n' "$found" | grep -qxF -- "$wan"; then
     echo "wan: not in iiab.env"
     while read -r line; do
         if ! [ "$line" = "$wan" ]; then
@@ -316,34 +324,15 @@ for db_port in 111 3306 5432 5984; do
     ufw deny to any port "$db_port" comment 'iiab-gen-iptables'
 done
 
-# Build dynamic NAT rules for /etc/ufw/before.rules
-if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
-    while IFS= read -r dev; do
-        [ -z "$dev" ] && continue
-        NAT_POST="${NAT_POST}-A IIAB-POSTROUTING -o ${dev} -j MASQUERADE\n"
-    done <<< "$found"
-fi
-
-# AI corner case but might be applicable to offline
-# IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
-# in /etc/iiab/iiab.env (to force offline/appliance WAN behavior even if a physical cable is
-# plugged in), if [ -n "$found" ] will still open WAN ports on any interface with a default
-# route. If IIAB_WAN_DEVICE="none" should suppress WAN rules completely, change line:
-if [ "$wan" != "none" ] && [ -n "$found" ]; then
-    while IFS= read -r dev; do
-        [ -z "$dev" ] && continue
-        wan=$dev
-        do_wan
-    done <<< "$found"
-fi
-
 if [ "$lan" != "none" ]; then
-    ufw allow in on $lan comment 'iiab-gen-iptables'
-    #ufw allow out on $lan comment 'iiab-gen-iptables'
-
     # captiveportal needs forwarding also see https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
     # enabled here to ensure ufw doesn't turn sysctl value off
     sed -i -E 's/^#\s*(net\/ipv4\/ip_forward\s*=\s*1)/\1/' /etc/ufw/sysctl.conf
+
+    ufw allow in on $lan comment 'iiab-gen-iptables'
+    #ufw allow out on $lan comment 'iiab-gen-iptables'
+    # claude 6
+    ufw route allow in on "$lan" out on "$lan" comment 'iiab-gen-iptables'
 
     # 3 or 4 IP forwarding rules replaced with default REJECT policy
     #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
@@ -413,6 +402,27 @@ if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:80\n"
 elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
+fi
+
+# AI corner case but might be applicable to offline
+# IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
+# in /etc/iiab/iiab.env (to force offline/appliance WAN behavior even if a physical cable is
+# plugged in), if [ -n "$found" ] will still open WAN ports on any interface with a default
+# route. If IIAB_WAN_DEVICE="none" should suppress WAN rules completely, change line:
+if [ "$wan" != "none" ] && [ -n "$found" ]; then
+    while IFS= read -r dev; do
+        [ -z "$dev" ] && continue
+        wan=$dev
+        do_wan
+    done <<< "$found"
+fi
+
+# Build dynamic NAT rules for /etc/ufw/before.rules
+if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+    while IFS= read -r dev; do
+        [ -z "$dev" ] && continue
+        NAT_POST="${NAT_POST}-A IIAB-POSTROUTING -o ${dev} -j MASQUERADE\n"
+    done <<< "$found"
 fi
 
 # solely to remove jumps from running kernel to prevent dupilcate rules
