@@ -35,6 +35,7 @@
   loop: "{{ _ac_stations | selectattr('short_name', 'equalto', 'azuratest_radio') | list }}"
   loop_control:
     label: "{{ item.name }}"
+  when: _ac_fixtures_loaded | default(false) | bool
 
 - name: List AzuraCast users
   uri:
@@ -59,6 +60,7 @@
   loop: "{{ _ac_users | selectattr('email', 'equalto', 'demo@azuracast.com') | list }}"
   loop_control:
     label: "{{ item.email }}"
+  when: _ac_fixtures_loaded | default(false) | bool
 
 # CREATE STATIONS
 
@@ -117,31 +119,6 @@
 - name: Map AzuraCast station short names to ids
   set_fact:
     _ac_station_ids: "{{ (_ac_stations_raw.json.rows | default(_ac_stations_raw.json, true)) | items2dict(key_name='short_name', value_name='id') }}"
-
-# The listener page and .m3u files need the station's real default mount
-# (AzuraCast's default is /radio.mp3, but it can be changed in the UI).
-- name: Read AzuraCast mount points
-  uri:
-    url: "{{ azuracast_api_url }}/station/{{ _ac_station_ids[item.short_name] }}/mounts"
-    headers:
-      Authorization: "Bearer {{ azuracast_api_key }}"
-    return_content: yes
-  register: _ac_mounts_raw
-  loop: "{{ azuracast_stations }}"
-  loop_control:
-    label: "{{ item.short_name }}"
-  changed_when: false
-
-- name: Start with an empty map of station mount points
-  set_fact:
-    _ac_station_mounts: {}
-
-- name: Map AzuraCast station short names to default mount points
-  set_fact:
-    _ac_station_mounts: "{{ _ac_station_mounts | combine({item.item.short_name: ((item.json | selectattr('is_default', 'equalto', true) | map(attribute='path') | first) | default(azuracast_stream_mount))}) }}"
-  loop: "{{ _ac_mounts_raw.results }}"
-  loop_control:
-    label: "{{ item.item.short_name }}"
 
 - name: Provision AzuraCast playlists
   include_tasks: provision-playlists.yml

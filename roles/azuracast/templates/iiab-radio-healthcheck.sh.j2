@@ -1,18 +1,18 @@
 #!/bin/sh
 # Managed by IIAB role "azuracast".
 #
-# Checks AzuraCast, restarts it if needed, and publishes /radio/status.json so
-# the listener page can show a green/red line.  Exits 0 either way: the JSON
+# Checks AzuraCast and restarts it if needed.  Exits 0 either way: the JSON
 # and the journal are the signal, not systemd's failed state.
 set -eu
 
 PORT="{{ azuracast_http_port }}"
 HOST_DIR="{{ azuracast_host_dir }}"
-STATUS_FILE="{{ doc_root }}/radio/status.json"
+API_KEY_FILE="{{ azuracast_api_key_file }}"
 STATE_FILE="{{ iiab_etc_path }}/azuracast-healthcheck.state"
 WEBHOOK={{ azuracast_health_webhook_url | quote }}
 FAILURE_THRESHOLD="{{ azuracast_health_failure_threshold }}"
 LOG_TAG="iiab-radio"
+API_KEY=""
 
 OK=1
 RESTARTED=0
@@ -23,6 +23,10 @@ FAILURE_COUNT=0
 
 if [ -r "$STATE_FILE" ]; then
     IFS=' ' read -r PREVIOUS_STATE FAILURE_COUNT < "$STATE_FILE" || true
+fi
+
+if [ -r "$API_KEY_FILE" ]; then
+    API_KEY=$(tr -d '\r\n' < "$API_KEY_FILE")
 fi
 
 case "$PREVIOUS_STATE" in
@@ -51,9 +55,47 @@ web_ok() {
     curl -fsS -m 15 "http://127.0.0.1:${PORT}/api/status" >/dev/null 2>&1
 }
 
+station_nowplaying() {
+    station="$1"
+    if [ -n "$API_KEY" ]; then
+        curl -fsS -m 15 \
+            -H "Authorization: Bearer $API_KEY" \
+            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
+    else
+        curl -fsS -m 15 \
+            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
+    fi
+}
+
+station_ok() {
+    station="$1"
+    station_nowplaying "$station" 2>/dev/null \
+        | grep -Eq '"is_online"[[:space:]]*:[[:space:]]*true'
+}
+
+stations_ok() {
+    STATION_FAILURES=""
+    STATION_FAILED=0
+{% for station in azuracast_stations %}
+    if ! station_ok "{{ station.short_name }}"; then
+        STATION_FAILURES="${STATION_FAILURES:+$STATION_FAILURES, }{{ station.short_name }}"
+        STATION_FAILED=1
+    fi
+{% endfor %}
+    return "$STATION_FAILED"
+}
+
+restart_failed_stations() {
+{% for station in azuracast_stations %}
+    if ! station_ok "{{ station.short_name }}"; then
+        /usr/local/bin/iiab-azuracast-cli azuracast:radio:restart \
+            "{{ station.short_name }}" >/dev/null 2>&1 || true
+    fi
+{% endfor %}
+}
+
 status_ok() {
-    curl -fsS -m 15 "http://127.0.0.1:${PORT}/api/status" 2>/dev/null \
-        | grep -q '"online":true'
+    web_ok && stations_ok
 }
 
 save_state() {
@@ -67,10 +109,20 @@ save_state() {
     fi
 }
 
-if ! systemctl is-active --quiet azuracast 2>/dev/null; then
+if ! systemctl is-enabled --quiet azuracast 2>/dev/null; then
     SUPPRESSED=1
-    DETAIL="azuracast service is not active"
-else
+    DETAIL="azuracast service is disabled"
+elif systemctl is-failed --quiet azuracast 2>/dev/null; then
+    RESTARTED=1
+    DETAIL="azuracast service failed at boot"
+    systemctl restart azuracast >/dev/null 2>&1 || true
+    sleep 20
+elif ! systemctl is-active --quiet azuracast 2>/dev/null; then
+    SUPPRESSED=1
+    DETAIL="azuracast service was deliberately stopped"
+fi
+
+if [ "$SUPPRESSED" = 0 ]; then
     if ! cd "$HOST_DIR" 2>/dev/null; then
         FAILURE_COUNT=$((FAILURE_COUNT + 1))
         DETAIL="missing $HOST_DIR"
@@ -94,16 +146,19 @@ else
             FAILURE_COUNT=0
         else
             FAILURE_COUNT=$((FAILURE_COUNT + 1))
-            DETAIL="${DETAIL:+$DETAIL; }health probe failed (${FAILURE_COUNT}/${FAILURE_THRESHOLD})"
+            if web_ok; then
+                DETAIL="${DETAIL:+$DETAIL; }station health probe failed (${FAILURE_COUNT}/${FAILURE_THRESHOLD})"
+                DETAIL="${DETAIL}; stations: ${STATION_FAILURES:-unknown}"
+            else
+                DETAIL="${DETAIL:+$DETAIL; }web health probe failed (${FAILURE_COUNT}/${FAILURE_THRESHOLD})"
+            fi
 
             if [ "$FAILURE_COUNT" -ge "$FAILURE_THRESHOLD" ]; then
                 RESTARTED=1
                 if web_ok; then
-                    DETAIL="${DETAIL}; radio services not online"
-                    /usr/local/bin/iiab-azuracast-cli azuracast:radio:restart >/dev/null 2>&1 || true
+                    restart_failed_stations
                     sleep 15
                 else
-                    DETAIL="${DETAIL}; web app not responding"
                     if ! compose restart web >/dev/null 2>&1; then
                         compose up -d >/dev/null 2>&1 || true
                     fi
@@ -151,15 +206,6 @@ fi
 
 JSON=$(printf '{"ok": %s, "state": "%s", "checked": "%s", "restarted": %s, "detail": "%s"}' \
     "$OK_JSON" "$CURRENT_STATE" "$NOW" "$RESTARTED_JSON" "$DETAIL")
-
-STATUS_DIR=$(dirname "$STATUS_FILE")
-if mkdir -p "$STATUS_DIR" 2>/dev/null; then
-    TMP="${STATUS_FILE}.tmp"
-    if printf '%s\n' "$JSON" > "$TMP"; then
-        chmod 0644 "$TMP" 2>/dev/null || true
-        mv "$TMP" "$STATUS_FILE"
-    fi
-fi
 
 if [ "$OK" = 0 ]; then
     logger -t "$LOG_TAG" "ok${DETAIL:+ ($DETAIL)}"

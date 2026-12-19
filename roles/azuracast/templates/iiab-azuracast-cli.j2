@@ -4,26 +4,29 @@
 # container because docker exec cannot isolate the container root filesystem.
 set -e
 
-{% if ansible_facts.is_chroot | default(false) | bool %}
-image=$(docker inspect --format '{% raw %}{{.Config.Image}}{% endraw %}' azuracast)
-: "${image:?AzuraCast container image is unavailable}"
-exec env -u XDG_RUNTIME_DIR docker run --rm \
-    --network container:azuracast \
-    --volumes-from azuracast \
-    --env-file "{{ azuracast_host_dir }}/azuracast.env" \
-    --env-file "{{ azuracast_host_dir }}/.env" \
-    -e MYSQL_HOST=127.0.0.1 \
-    -e REDIS_HOST=127.0.0.1 \
-    -e INIT_ADMIN_EMAIL \
-    -e INIT_ADMIN_PASSWORD \
-    -e INIT_ADMIN_API_KEY \
-    -e INIT_BASE_URL \
-    -e INIT_INSTANCE_NAME \
-    --user=azuracast \
-    --workdir=/ \
-    --entrypoint=/usr/local/bin/azuracast_cli \
-    "$image" "$@"
-{% else %}
+if [ -r /proc/1/root ] &&
+   [ "$(stat -c '%d:%i' /proc/1/root 2>/dev/null)" !=
+     "$(stat -c '%d:%i' / 2>/dev/null)" ]; then
+    image=$(docker inspect --format '{% raw %}{{.Config.Image}}{% endraw %}' azuracast)
+    : "${image:?AzuraCast container image is unavailable}"
+    exec env -u XDG_RUNTIME_DIR docker run --rm \
+        --network container:azuracast \
+        --volumes-from azuracast \
+        --env-file "{{ azuracast_host_dir }}/azuracast.env" \
+        --env-file "{{ azuracast_host_dir }}/.env" \
+        -e MYSQL_HOST=127.0.0.1 \
+        -e REDIS_HOST=127.0.0.1 \
+        -e INIT_ADMIN_EMAIL \
+        -e INIT_ADMIN_PASSWORD \
+        -e INIT_ADMIN_API_KEY \
+        -e INIT_BASE_URL \
+        -e INIT_INSTANCE_NAME \
+        --user=azuracast \
+        --workdir=/ \
+        --entrypoint=/usr/local/bin/azuracast_cli \
+        "$image" "$@"
+fi
+
 exec env -u XDG_RUNTIME_DIR docker exec \
     --env MYSQL_HOST=127.0.0.1 \
     --env REDIS_HOST=127.0.0.1 \
@@ -35,4 +38,3 @@ exec env -u XDG_RUNTIME_DIR docker exec \
     --user=azuracast \
     --workdir=/ \
     azuracast /usr/local/bin/azuracast_cli "$@"
-{% endif %}

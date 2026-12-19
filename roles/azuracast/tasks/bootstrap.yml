@@ -27,8 +27,32 @@
     msg: "Could not run AzuraCast's CLI after 10 minutes (rc={{ _ac_accounts.rc }}):\n{{ _ac_accounts.stderr | default('') }}"
   when: _ac_accounts.rc != 0
 
+- name: Classify AzuraCast's account-list output conservatively
+  set_fact:
+    _ac_accounts_present: >-
+      {{
+        _ac_accounts.stdout is
+        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+')
+      }}
+    _ac_accounts_empty: >-
+      {{
+        not (_ac_accounts.stdout is
+        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'))
+        and _ac_accounts.stdout is search('E-mail Address')
+      }}
+
+- name: Refuse to bootstrap when account-list output is ambiguous
+  fail:
+    msg: >-
+      Could not safely determine whether AzuraCast already has accounts.
+      Refusing the database-purging bootstrap; inspect the output and create
+      an API key manually if needed.
+  when:
+    - not _ac_accounts_present
+    - not _ac_accounts_empty
+
 - name: Create AzuraCast's first administrator if the instance is empty
-  when: _ac_accounts.stdout is not search('@')
+  when: _ac_accounts_empty
   block:
 
     # AzuraCast API keys are "identifier:verifier" (SplitToken), and the
@@ -89,6 +113,10 @@
         chdir: "{{ azuracast_host_dir }}"
       changed_when: true
 
+    - name: Record that AzuraCast fixtures were loaded
+      set_fact:
+        _ac_fixtures_loaded: true
+
 - name: Check for AzuraCast's bootstrap credential files
   stat:
     path: "{{ item.path }}"
@@ -138,6 +166,12 @@
     state: absent
   when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
 
+- name: Remove the temporary bootstrap password after credentials are recorded
+  file:
+    path: "{{ azuracast_admin_password_file }}"
+    state: absent
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
 - name: Report where AzuraCast's admin credentials are stored
   debug:
     msg: "AzuraCast admin credentials: {{ azuracast_admin_credentials_file }}"
@@ -149,4 +183,4 @@
       AzuraCast already has user accounts; IIAB did not run its
       database-purging bootstrap.  Provisioning uses the API key in
       {{ azuracast_api_key_file }}.
-  when: _ac_accounts.stdout is search('@')
+  when: _ac_accounts_present
