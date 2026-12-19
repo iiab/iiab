@@ -1,0 +1,58 @@
+---
+- name: Build AzuraCast's station port list
+  set_fact:
+    _azuracast_station_ports: >-
+      {%- set ports = [] -%}
+      {%- for offset in range(0, 500, 5) -%}
+      {%- set _ = ports.append((azuracast_port_range_prefix | int) * 1000 + offset) -%}
+      {%- if offset % 10 == 5 -%}
+      {%- set _ = ports.append((azuracast_port_range_prefix | int) * 1000 + offset + 1) -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ports | join(',') }}
+
+- name: Update AzuraCast's Compose environment
+  lineinfile:
+    path: "{{ azuracast_host_dir }}/.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    create: false
+  loop:
+    - key: AZURACAST_VERSION
+      value: "{{ azuracast_release_channel }}"
+    - key: AZURACAST_HTTP_PORT
+      value: "{{ azuracast_http_port }}"
+    - key: AZURACAST_HTTPS_PORT
+      value: "{{ azuracast_https_port }}"
+    - key: AZURACAST_STATION_PORTS
+      value: "{{ _azuracast_station_ports }}"
+  loop_control:
+    label: "{{ item.key }}"
+  register: _azuracast_dotenv_changes
+
+- name: Update AzuraCast's application environment
+  lineinfile:
+    path: "{{ azuracast_host_dir }}/azuracast.env"
+    regexp: "^{{ item.key }}="
+    line: "{{ item.key }}={{ item.value }}"
+    create: false
+  loop:
+    - key: APPLICATION_ENV
+      value: production
+    - key: AZURACAST_VERSION
+      value: "{{ azuracast_release_channel }}"
+    - key: AUTO_ASSIGN_PORT_MIN
+      value: "{{ azuracast_port_range_prefix }}000"
+    - key: AUTO_ASSIGN_PORT_MAX
+      value: "{{ azuracast_port_range_prefix }}499"
+  loop_control:
+    label: "{{ item.key }}"
+  register: _azuracast_appenv_changes
+
+- name: Record whether AzuraCast configuration changed
+  set_fact:
+    azuracast_config_changed: >-
+      {{
+        _azuracast_dotenv_changes.changed
+        or _azuracast_appenv_changes.changed
+      }}

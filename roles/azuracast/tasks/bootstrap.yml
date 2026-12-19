@@ -1,0 +1,186 @@
+# Create AzuraCast's first administrator, a deterministic API key, and the
+# "setup complete" flag -- so nobody has to walk through the browser setup
+# wizard in the field.
+#
+# This uses AzuraCast's own fixtures, which PURGE THE DATABASE, so it only runs
+# when the instance has no user accounts at all (i.e. a fresh install).
+
+- name: Wait for AzuraCast's web interface
+  wait_for:
+    host: 127.0.0.1
+    port: "{{ azuracast_http_port }}"
+    timeout: 900
+
+# The web port answers before the container's startup script has brought up
+# Redis and MariaDB, so retry (e.g. on a slow Raspberry Pi) instead of racing.
+- name: List AzuraCast accounts
+  command: /usr/local/bin/iiab-azuracast-cli azuracast:account:list
+  register: _ac_accounts
+  until: _ac_accounts.rc == 0
+  retries: 120
+  delay: 5
+  changed_when: false
+  failed_when: false
+
+- name: Fail if AzuraCast's CLI is unreachable
+  fail:
+    msg: "Could not run AzuraCast's CLI after 10 minutes (rc={{ _ac_accounts.rc }}):\n{{ _ac_accounts.stderr | default('') }}"
+  when: _ac_accounts.rc != 0
+
+- name: Classify AzuraCast's account-list output conservatively
+  set_fact:
+    _ac_accounts_present: >-
+      {{
+        _ac_accounts.stdout is
+        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+')
+      }}
+    _ac_accounts_empty: >-
+      {{
+        not (_ac_accounts.stdout is
+        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'))
+        and _ac_accounts.stdout is search('E-mail Address')
+      }}
+
+- name: Refuse to bootstrap when account-list output is ambiguous
+  fail:
+    msg: >-
+      Could not safely determine whether AzuraCast already has accounts.
+      Refusing the database-purging bootstrap; inspect the output and create
+      an API key manually if needed.
+  when:
+    - not _ac_accounts_present
+    - not _ac_accounts_empty
+
+- name: Create AzuraCast's first administrator if the instance is empty
+  when: _ac_accounts_empty
+  block:
+
+    # AzuraCast API keys are "identifier:verifier" (SplitToken), and the
+    # identifier must fit the api_keys.id column (16 chars).
+    - name: Create AzuraCast API key file
+      copy:
+        dest: "{{ azuracast_api_key_file }}"
+        content: "{{ lookup('password', '/dev/null length=16 chars=hexdigits') }}:{{ lookup('password', '/dev/null length=48 chars=hexdigits') }}\n"
+        force: no
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Create AzuraCast admin password file
+      copy:
+        dest: "{{ azuracast_admin_password_file }}"
+        content: "{{ lookup('password', '/dev/null length=20 chars=ascii_letters,digits') }}\n"
+        force: no
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Read AzuraCast API key
+      slurp:
+        src: "{{ azuracast_api_key_file }}"
+      register: _ac_api_key_raw
+      no_log: true
+
+    - name: Read AzuraCast admin password
+      slurp:
+        src: "{{ azuracast_admin_password_file }}"
+      register: _ac_admin_password_raw
+      no_log: true
+
+    - name: Set AzuraCast bootstrap secrets
+      set_fact:
+        azuracast_api_key: "{{ _ac_api_key_raw.content | b64decode | trim }}"
+        azuracast_admin_password: "{{ _ac_admin_password_raw.content | b64decode | trim }}"
+      no_log: true
+
+    - name: Write root-only file for the AzuraCast bootstrap
+      template:
+        src: azuracast-bootstrap.env.j2
+        dest: "{{ azuracast_bootstrap_env_file }}"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Create AzuraCast's first administrator and API key
+      shell: |
+        set -eu
+        set -a
+        . "{{ azuracast_bootstrap_env_file }}"
+        set +a
+        exec /usr/local/bin/iiab-azuracast-cli azuracast:setup --load-fixtures
+      args:
+        chdir: "{{ azuracast_host_dir }}"
+      changed_when: true
+
+    - name: Record that AzuraCast fixtures were loaded
+      set_fact:
+        _ac_fixtures_loaded: true
+
+- name: Check for AzuraCast's bootstrap credential files
+  stat:
+    path: "{{ item.path }}"
+  loop:
+    - path: "{{ azuracast_api_key_file }}"
+      name: API key
+    - path: "{{ azuracast_admin_password_file }}"
+      name: admin password
+  loop_control:
+    label: "{{ item.name }}"
+  register: _ac_bootstrap_secret_files
+
+- name: Read AzuraCast API key for the credentials file
+  slurp:
+    src: "{{ azuracast_api_key_file }}"
+  register: _ac_credentials_api_key_raw
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Read AzuraCast admin password for the credentials file
+  slurp:
+    src: "{{ azuracast_admin_password_file }}"
+  register: _ac_credentials_password_raw
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Set AzuraCast credentials for the credentials file
+  set_fact:
+    azuracast_api_key: "{{ _ac_credentials_api_key_raw.content | b64decode | trim }}"
+    azuracast_admin_password: "{{ _ac_credentials_password_raw.content | b64decode | trim }}"
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Write AzuraCast admin credentials to a root-only file
+  template:
+    src: azuracast-admin.txt.j2
+    dest: "{{ azuracast_admin_credentials_file }}"
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Remove the bootstrap environment after credentials are recorded
+  file:
+    path: "{{ azuracast_bootstrap_env_file }}"
+    state: absent
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Remove the temporary bootstrap password after credentials are recorded
+  file:
+    path: "{{ azuracast_admin_password_file }}"
+    state: absent
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Report where AzuraCast's admin credentials are stored
+  debug:
+    msg: "AzuraCast admin credentials: {{ azuracast_admin_credentials_file }}"
+  when: _ac_bootstrap_secret_files.results[0].stat.exists and _ac_bootstrap_secret_files.results[1].stat.exists
+
+- name: Note that existing AzuraCast accounts were left alone
+  debug:
+    msg: >-
+      AzuraCast already has user accounts; IIAB did not run its
+      database-purging bootstrap.  Provisioning uses the API key in
+      {{ azuracast_api_key_file }}.
+  when: _ac_accounts_present

@@ -1,0 +1,225 @@
+#!/bin/sh
+# Managed by IIAB role "azuracast".
+#
+# Checks AzuraCast and restarts it if needed.  Exits 0 either way: the JSON
+# and the journal are the signal, not systemd's failed state.
+set -eu
+
+PORT="{{ azuracast_http_port }}"
+HOST_DIR="{{ azuracast_host_dir }}"
+API_KEY_FILE="{{ azuracast_api_key_file }}"
+STATE_FILE="{{ iiab_etc_path }}/azuracast-healthcheck.state"
+WEBHOOK={{ azuracast_health_webhook_url | quote }}
+FAILURE_THRESHOLD="{{ azuracast_health_failure_threshold }}"
+LOG_TAG="iiab-radio"
+API_KEY=""
+
+OK=1
+RESTARTED=0
+SUPPRESSED=0
+DETAIL=""
+PREVIOUS_STATE="unknown"
+FAILURE_COUNT=0
+
+if [ -r "$STATE_FILE" ]; then
+    IFS=' ' read -r PREVIOUS_STATE FAILURE_COUNT < "$STATE_FILE" || true
+fi
+
+if [ -r "$API_KEY_FILE" ]; then
+    API_KEY=$(tr -d '\r\n' < "$API_KEY_FILE")
+fi
+
+case "$PREVIOUS_STATE" in
+    ok|failed|unknown) ;;
+    *) PREVIOUS_STATE=unknown ;;
+esac
+case "$FAILURE_COUNT" in
+    ''|*[!0-9]*) FAILURE_COUNT=0 ;;
+esac
+case "$FAILURE_THRESHOLD" in
+    ''|*[!0-9]*) FAILURE_THRESHOLD=2 ;;
+esac
+if [ "$FAILURE_THRESHOLD" -lt 1 ]; then
+    FAILURE_THRESHOLD=1
+fi
+
+compose() {
+    if docker compose version >/dev/null 2>&1; then
+        docker compose "$@"
+    else
+        docker-compose "$@"
+    fi
+}
+
+web_ok() {
+    curl -fsS -m 15 "http://127.0.0.1:${PORT}/api/status" >/dev/null 2>&1
+}
+
+station_nowplaying() {
+    station="$1"
+    if [ -n "$API_KEY" ]; then
+        curl -fsS -m 15 \
+            -H "Authorization: Bearer $API_KEY" \
+            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
+    else
+        curl -fsS -m 15 \
+            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
+    fi
+}
+
+station_ok() {
+    station="$1"
+    station_nowplaying "$station" 2>/dev/null \
+        | grep -Eq '"is_online"[[:space:]]*:[[:space:]]*true'
+}
+
+stations_ok() {
+    STATION_FAILURES=""
+    STATION_FAILED=0
+{% for station in azuracast_stations %}
+    if ! station_ok "{{ station.short_name }}"; then
+        STATION_FAILURES="${STATION_FAILURES:+$STATION_FAILURES, }{{ station.short_name }}"
+        STATION_FAILED=1
+    fi
+{% endfor %}
+    return "$STATION_FAILED"
+}
+
+restart_failed_stations() {
+{% for station in azuracast_stations %}
+    if ! station_ok "{{ station.short_name }}"; then
+        /usr/local/bin/iiab-azuracast-cli azuracast:radio:restart \
+            "{{ station.short_name }}" >/dev/null 2>&1 || true
+    fi
+{% endfor %}
+}
+
+status_ok() {
+    web_ok{% if azuracast_provision | bool %} && stations_ok{% endif %}
+
+}
+
+save_state() {
+    STATE_DIR=$(dirname "$STATE_FILE")
+    if mkdir -p "$STATE_DIR" 2>/dev/null; then
+        TMP="${STATE_FILE}.tmp"
+        if printf '%s %s\n' "$1" "$2" > "$TMP"; then
+            chmod 0600 "$TMP" 2>/dev/null || true
+            mv "$TMP" "$STATE_FILE"
+        fi
+    fi
+}
+
+if ! systemctl is-enabled --quiet azuracast 2>/dev/null; then
+    SUPPRESSED=1
+    DETAIL="azuracast service is disabled"
+elif systemctl is-failed --quiet azuracast 2>/dev/null; then
+    RESTARTED=1
+    DETAIL="azuracast service failed at boot"
+    systemctl restart azuracast >/dev/null 2>&1 || true
+    sleep 20
+elif ! systemctl is-active --quiet azuracast 2>/dev/null; then
+    SUPPRESSED=1
+    DETAIL="azuracast service was deliberately stopped"
+fi
+
+if [ "$SUPPRESSED" = 0 ]; then
+    if ! cd "$HOST_DIR" 2>/dev/null; then
+        FAILURE_COUNT=$((FAILURE_COUNT + 1))
+        DETAIL="missing $HOST_DIR"
+    else
+        if ! docker info >/dev/null 2>&1; then
+            RESTARTED=1
+            DETAIL="docker daemon was not running"
+            systemctl start docker >/dev/null 2>&1 || true
+            sleep 10
+        fi
+
+        if [ -z "$(docker ps --filter 'name=^azuracast$' --filter 'status=running' --quiet 2>/dev/null)" ]; then
+            RESTARTED=1
+            DETAIL="${DETAIL:+$DETAIL; }web container was not running"
+            compose up -d >/dev/null 2>&1 || true
+            sleep 20
+        fi
+
+        if status_ok; then
+            OK=0
+            FAILURE_COUNT=0
+        else
+            FAILURE_COUNT=$((FAILURE_COUNT + 1))
+            if web_ok; then
+                DETAIL="${DETAIL:+$DETAIL; }station health probe failed (${FAILURE_COUNT}/${FAILURE_THRESHOLD})"
+                DETAIL="${DETAIL}; stations: ${STATION_FAILURES:-unknown}"
+            else
+                DETAIL="${DETAIL:+$DETAIL; }web health probe failed (${FAILURE_COUNT}/${FAILURE_THRESHOLD})"
+            fi
+
+            if [ "$FAILURE_COUNT" -ge "$FAILURE_THRESHOLD" ]; then
+                RESTARTED=1
+                if web_ok; then
+                    restart_failed_stations
+                    sleep 15
+                else
+                    if ! compose restart web >/dev/null 2>&1; then
+                        compose up -d >/dev/null 2>&1 || true
+                    fi
+                    sleep 20
+                fi
+
+                if status_ok; then
+                    OK=0
+                    FAILURE_COUNT=0
+                else
+                    DETAIL="$DETAIL; still down"
+                fi
+            fi
+        fi
+    fi
+fi
+
+NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+DETAIL=$(printf '%s' "$DETAIL" | tr -d '"\\' | tr '\n' ' ')
+
+if [ "$OK" = 0 ]; then
+    OK_JSON=true
+    CURRENT_STATE=ok
+elif [ "$SUPPRESSED" = 1 ]; then
+    OK_JSON=false
+    CURRENT_STATE="$PREVIOUS_STATE"
+else
+    OK_JSON=false
+    if [ "$FAILURE_COUNT" -ge "$FAILURE_THRESHOLD" ]; then
+        CURRENT_STATE=failed
+    else
+        CURRENT_STATE="$PREVIOUS_STATE"
+    fi
+fi
+
+if [ "$SUPPRESSED" = 0 ]; then
+    save_state "$CURRENT_STATE" "$FAILURE_COUNT"
+fi
+
+if [ "$RESTARTED" = 1 ]; then
+    RESTARTED_JSON=true
+else
+    RESTARTED_JSON=false
+fi
+
+JSON=$(printf '{"ok": %s, "state": "%s", "checked": "%s", "restarted": %s, "detail": "%s"}' \
+    "$OK_JSON" "$CURRENT_STATE" "$NOW" "$RESTARTED_JSON" "$DETAIL")
+
+if [ "$OK" = 0 ]; then
+    logger -t "$LOG_TAG" "ok${DETAIL:+ ($DETAIL)}"
+else
+    logger -t "$LOG_TAG" "FAILED: ${DETAIL:-unknown}"
+fi
+
+if [ "$SUPPRESSED" = 0 ] &&
+   [ -n "$WEBHOOK" ] &&
+   [ "$CURRENT_STATE" != "$PREVIOUS_STATE" ] &&
+   { [ "$CURRENT_STATE" = "failed" ] || [ "$PREVIOUS_STATE" = "failed" ]; }; then
+    curl -fsS -m 10 -X POST -H 'Content-Type: application/json' \
+        -d "$JSON" "$WEBHOOK" >/dev/null 2>&1 || true
+fi
+
+exit 0
