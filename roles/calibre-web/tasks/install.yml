@@ -135,33 +135,8 @@
     #virtualenv_site_packages: no
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
-    extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
-
-# yt-dlp needs a JavaScript runtime to download from YouTube, and looks for
-# deno by default: https://github.com/yt-dlp/yt-dlp/wiki/EJS
-# Deno publishes builds for amd64 and arm64 only (none for 32-bit armhf).
-# yt-dlp looks for deno in its own venv, then on PATH: the link in
-# /usr/local/bin is what a yt-dlp installed elsewhere (pipx) finds.
-# A failure shows in the output, without stopping the install.
-- name: Install or upgrade deno (~100 MB) into {{ calibreweb_venv_path }} and link it into /usr/local/bin, so yt-dlp can download from YouTube -- on amd64 and arm64
-  shell: |
-    set -e
-    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
-        {{ calibreweb_venv_path }}/bin/pip install --upgrade --prefer-binary --no-cache-dir deno
-        [ -x {{ calibreweb_venv_path }}/bin/deno ]    # Python < 3.10 gets an empty 0.0.0 package
-        if [ -L /usr/local/bin/deno ] || [ ! -e /usr/local/bin/deno ]; then
-            ln -sf {{ calibreweb_venv_path }}/bin/deno /usr/local/bin/deno
-        fi
-    fi
-  register: deno_install
-  changed_when: "'Successfully installed' in deno_install.stdout"
-  ignore_errors: True
+    extra_args: --no-cache-dir --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
   when: dpkg_arch.stdout in ['amd64', 'arm64']
-
-- name: "WARNING: Deno has no 32-bit armhf build, so YouTube downloads may fail here"
-  debug:
-    msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
-  when: dpkg_arch.stdout not in ['amd64', 'arm64']
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
 # https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
@@ -175,28 +150,31 @@
 # https://pip.pypa.io/en/stable/user_guide/#requirements-files
 # https://pip.pypa.io/en/latest/reference/requirements-file-format/
 
+# yt-dlp needs a JavaScript runtime to download from YouTube, and looks for
+# deno by default: https://github.com/yt-dlp/yt-dlp/wiki/EJS
+# Deno publishes builds for amd64 and arm64 only (none for 32-bit armhf).
+# yt-dlp finds deno beside itself in the venv, or on PATH.
+
 # remove when deno is in 'requirements.txt'
 - name: Download Calibre-Web dependencies for 'deno' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     name:
       - deno
     virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
-    #virtualenv_site_packages: no
-    #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
-    extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+    extra_args: --no-cache-dir --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
 
 # lb (library) and yt-dlp come from requirements.txt, into the venv above.
 # Keep library up to date there, link lb and yt-dlp for the command line (their
 # docs are in {{ calibreweb_venv_path }}/share, readable without root), then
 # remove the pipx copies of earlier installs.
 
-# Todo - port to ansible
-- name: Link lb and yt-dlp from {{ calibreweb_venv_path }}/bin/ into /usr/local/bin, and remove pipx's copies of library (and xklb)
+- name: Link deno, lb, and yt-dlp from {{ calibreweb_venv_path }}/bin/ into /usr/local/bin, and remove pipx's copies of library (and xklb)
   shell: |
     set -e
     ln -sf {{ calibreweb_venv_path }}/bin/lb /usr/local/bin/lb
     ln -sf {{ calibreweb_venv_path }}/bin/yt-dlp /usr/local/bin/yt-dlp
+    ln -sf {{ calibreweb_venv_path }}/bin/deno /usr/local/bin/deno
     if command -v pipx > /dev/null; then
         for p in library xklb; do
             if pipx list --short 2> /dev/null | grep -q "^$p "; then
