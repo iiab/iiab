@@ -151,11 +151,12 @@ var_value() {
 # Set one top-level boolean in local_vars.yml, leaving unrelated lines alone.
 # A trailing comment on the key's line is preserved, an indented lookalike is
 # ignored (Ansible does not read nested keys), and a missing key is appended.
-# The file is written through its own path, so a symlinked local_vars.yml stays
-# a symlink and keeps its owner and permissions.
+# A symlinked local_vars.yml is resolved first, so the link itself stays a symlink.
+# The new content is written beside the target, synced, then renamed over it.
 set_local_var() {
     local key=$1
     local value=$2
+    local target
     local tmp
     local line
     local rest
@@ -163,7 +164,10 @@ set_local_var() {
     local found=false
     [ -f "$LOCAL_VARS_FILE" ] || return 1
 
-    tmp=$(mktemp "${LOCAL_VARS_FILE}.XXXXXX") || return 1
+    target=$(readlink -f "$LOCAL_VARS_FILE") || return 1
+    tmp=$(mktemp "${target}.XXXXXX") || return 1
+    chmod --reference="$target" "$tmp" || { rm -f "$tmp"; return 1; }
+    chown --reference="$target" "$tmp" 2>/dev/null || true
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line == "${key}:"* ]]; then
             rest=${line#"${key}:"}
@@ -188,8 +192,7 @@ set_local_var() {
         printf '%s: %s\n' "$key" "$value" >> "$tmp" || { rm -f "$tmp"; return 1; }
     fi
 
-    cat "$tmp" > "$LOCAL_VARS_FILE" || { rm -f "$tmp"; return 1; }
-    rm -f "$tmp"
+    sync "$tmp" && mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
 }
 
 var_source() {
