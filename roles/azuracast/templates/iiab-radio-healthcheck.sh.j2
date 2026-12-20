@@ -51,8 +51,26 @@ web_ok() {
     curl -fsS -m 15 "http://127.0.0.1:${PORT}/api/status" >/dev/null 2>&1
 }
 
+# True unless the API shows the station has no songs in any playlist.  When the
+# API key is unavailable or the answer is unclear, assume it has songs.
+station_has_songs() {
+    stations_managed || return 0
+    station_id=$(grep -o '"station":{"id":[0-9]*' "$1" | grep -o '[0-9]*$' | head -n 1)
+    [ -n "$station_id" ] || return 0
+    playlists=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$API_KEY_FILE")" \
+        | curl -sS -m 15 -K - "http://127.0.0.1:${PORT}/api/station/${station_id}/playlists" 2>/dev/null) || return 0
+    case "$playlists" in
+        *'"num_songs"'*) ;;
+        *) return 0 ;;
+    esac
+    songs=$(printf '%s' "$playlists" | grep -o '"num_songs":[0-9]*' | cut -d: -f2 \
+        | awk '{ total += $1 } END { print total + 0 }')
+    [ "$songs" -gt 0 ]
+}
+
 # Prints "ok", "fail", or "skip".  A 4xx means AzuraCast does not serve the
-# station publicly (disabled, or public page off), so it is not checked.
+# station publicly (disabled, or public page off).  An offline station with no
+# songs is also skipped: it cannot play until media is uploaded.
 station_status() {
     station="$1"
     body=$(mktemp)
@@ -62,8 +80,10 @@ station_status() {
         2??)
             if grep -Eq '"is_online"[[:space:]]*:[[:space:]]*true' "$body"; then
                 echo ok
-            else
+            elif station_has_songs "$body"; then
                 echo fail
+            else
+                echo skip
             fi
             ;;
         4??) echo skip ;;
