@@ -55,7 +55,7 @@ web_ok() {
 # API key is unavailable or the answer is unclear, assume it has songs.
 station_has_songs() {
     stations_managed || return 0
-    station_id=$(grep -o '"station":{"id":[0-9]*' "$1" | grep -o '[0-9]*$' | head -n 1)
+    station_id=$(tr -d '[:space:]' < "$1" | grep -o '"station":{"id":[0-9]*' | grep -o '[0-9]*$' | head -n 1)
     [ -n "$station_id" ] || return 0
     playlists=$(printf 'header = "Authorization: Bearer %s"\n' "$(cat "$API_KEY_FILE")" \
         | curl -sS -m 15 -K - "http://127.0.0.1:${PORT}/api/station/${station_id}/playlists" 2>/dev/null) || return 0
@@ -63,7 +63,7 @@ station_has_songs() {
         *'"num_songs"'*) ;;
         *) return 0 ;;
     esac
-    songs=$(printf '%s' "$playlists" | grep -o '"num_songs":[0-9]*' | cut -d: -f2 \
+    songs=$(printf '%s' "$playlists" | tr -d '[:space:]' | grep -o '"num_songs":[0-9]*' | cut -d: -f2 \
         | awk '{ total += $1 } END { print total + 0 }')
     [ "$songs" -gt 0 ]
 }
@@ -159,8 +159,8 @@ if [ "$SUPPRESSED" = 0 ]; then
     else
         if ! timeout 120 docker info >/dev/null 2>&1; then
             RESTARTED=1
-            DETAIL="docker daemon was not running"
-            systemctl start docker >/dev/null 2>&1 || true
+            DETAIL="docker daemon not responding"
+            timeout 120 systemctl start docker >/dev/null 2>&1 || true
             sleep 10
         fi
 
