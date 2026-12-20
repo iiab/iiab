@@ -28,10 +28,11 @@
 # Official upstream instructions:
 # apt install python3-pip python3-venv
 # https://github.com/janeczku/calibre-web/wiki/Manual-installation
-- name: "Install package: imagemagick"
+- name: "Install packages: imagemagick ffmpeg"
   package:
     name:
       - imagemagick
+      - ffmpeg
       #- python3-cryptography    # Was needed on Raspberry Pi OS (SEE iiab/calibre-web#260, janeczku/calibre-web#3183)
       #- python3-netifaces
     state: present
@@ -127,16 +128,6 @@
     chdir: "{{ calibreweb_src_path }}"
   when: calibreweb_src.stat.exists
 
-- name: If Calibre-Web is being enhanced with audio/video "books" too, install/upgrade additional prereqs -- SEE https://github.com/iiab/calibre-web/wiki
-  shell: |
-    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
-        apt install ffmpeg -y
-        # Calibre-Web runs scripts/lb-wrapper from its own checkout, and its
-        # scripts/yt-dlp-updater installs the latest yt-dlp "nightly" release:
-        # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
-        rm -f /usr/local/bin/lb-wrapper
-    fi
-
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     requirements: "{{ calibreweb_src_path }}/requirements.txt"
@@ -184,29 +175,36 @@
 # https://pip.pypa.io/en/stable/user_guide/#requirements-files
 # https://pip.pypa.io/en/latest/reference/requirements-file-format/
 
+# remove when deno is in 'requirements.txt'
+- name: Download Calibre-Web dependencies for 'deno' into python3 virtual environment {{ calibreweb_venv_path }}
+  pip:
+    name:
+      - deno
+    virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
+    #virtualenv_site_packages: no
+    #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
+    virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
+    extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+
 # lb (library) and yt-dlp come from requirements.txt, into the venv above.
 # Keep library up to date there, link lb and yt-dlp for the command line (their
 # docs are in {{ calibreweb_venv_path }}/share, readable without root), then
 # remove the pipx copies of earlier installs.
-- name: Upgrade library in {{ calibreweb_venv_path }}, link lb and yt-dlp from there into /usr/local/bin, and remove pipx's copies of library (and xklb)
+
+# Todo - port to ansible
+- name: Link lb and yt-dlp from {{ calibreweb_venv_path }}/bin/ into /usr/local/bin, and remove pipx's copies of library (and xklb)
   shell: |
     set -e
-    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
-        if [ -x {{ calibreweb_venv_path }}/bin/lb ] && [ -x {{ calibreweb_venv_path }}/bin/yt-dlp ]; then
-            {{ calibreweb_venv_path }}/bin/pip install --upgrade --prefer-binary --retries 10 --timeout 60 -c {{ calibreweb_src_path }}/requirements.txt library \
-                || echo "WARNING: library could not be upgraded"
-            ln -sf {{ calibreweb_venv_path }}/bin/lb /usr/local/bin/lb
-            ln -sf {{ calibreweb_venv_path }}/bin/yt-dlp /usr/local/bin/yt-dlp
-            if command -v pipx > /dev/null; then
-                for p in library xklb; do
-                    if pipx list --short 2> /dev/null | grep -q "^$p "; then
-                        pipx uninstall $p || echo "WARNING: pipx uninstall $p failed"
-                    fi
-                done
+    ln -sf {{ calibreweb_venv_path }}/bin/lb /usr/local/bin/lb
+    ln -sf {{ calibreweb_venv_path }}/bin/yt-dlp /usr/local/bin/yt-dlp
+    if command -v pipx > /dev/null; then
+        for p in library xklb; do
+            if pipx list --short 2> /dev/null | grep -q "^$p "; then
+                pipx uninstall $p || echo "WARNING: pipx uninstall $p failed"
             fi
-        else
-            echo "ERROR: lb or yt-dlp NOT FOUND in {{ calibreweb_venv_path }}/bin, pipx's copy (if any) is kept"
-        fi
+        done
+    else
+        echo "ERROR: pipx's copy (if any) is kept"
     fi
 
 - name: Install /etc/systemd/system/calibre-web.service from template
