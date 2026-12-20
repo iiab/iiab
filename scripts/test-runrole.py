@@ -16,6 +16,7 @@ from __future__ import annotations
 import importlib.util
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -527,6 +528,22 @@ def test_runrole(results: list[str], harness: Harness) -> None:
         result.stderr,
     )
 
+    # Atomic replacement must keep the file's permissions and leave no temp file.
+    harness.set_local_vars(
+        local_vars.replace("awstats_install: True", "awstats_install: False")
+    )
+    harness.local_vars.chmod(0o640)
+    result = harness.run("--add", "awstats")
+    check(results, "--add exits 0 with mode 0640", result.returncode == 0, result.stderr)
+    check(
+        results,
+        "--add preserves local_vars permissions",
+        stat.S_IMODE(harness.local_vars.stat().st_mode) == 0o640,
+        oct(harness.local_vars.stat().st_mode),
+    )
+    leftovers = [p.name for p in harness.root.glob("local_vars.yml.*")]
+    check(results, "--add leaves no temp file", not leftovers, str(leftovers))
+
     # A symlinked local_vars.yml must be written through, not replaced.
     target = harness.root / "local_vars_target.yml"
     link = harness.root / "local_vars_link.yml"
@@ -554,6 +571,80 @@ def test_runrole(results: list[str], harness: Harness) -> None:
     )
 
 
+def test_state_load_errors(results: list[str]) -> None:
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        scripts = root / "scripts"
+        scripts.mkdir()
+        cli = scripts / "iiab-state"
+        lib_path = scripts / "iiab_state_lib.py"
+        shutil.copy2(ROOT_DIR / "scripts" / "iiab-state", cli)
+        shutil.copy2(ROOT_DIR / "scripts" / "iiab_state_lib.py", lib_path)
+
+        module = root / "modules" / "iiab_state.py"
+        module.parent.mkdir()
+        state = root / "iiab_state.yml"
+        state.write_text("awstats_installed: True\n", encoding="utf-8")
+        env = os.environ.copy()
+        env.update({"IIAB_DIR": str(root), "IIAB_STATE_FILE": str(state)})
+
+        def run_cli():
+            return subprocess.run(
+                [str(cli), "--file", str(state), "has-prefix", "awstats"],
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+        result = run_cli()
+        check(
+            results,
+            "missing state module exits 2",
+            result.returncode == 2,
+            result.stderr,
+        )
+
+        module.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        result = run_cli()
+        check(
+            results,
+            "failing state module exits 2",
+            result.returncode == 2,
+            result.stderr,
+        )
+        check(
+            results,
+            "failing state module reports the error",
+            "boom" in result.stderr,
+            result.stderr,
+        )
+
+        module.write_text("def broken(:\n", encoding="utf-8")
+        result = run_cli()
+        check(
+            results,
+            "syntax error in state module exits 2",
+            result.returncode == 2,
+            result.stderr,
+        )
+
+        module.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+        spec = importlib.util.spec_from_file_location(
+            "iiab_state_lib_under_test", lib_path
+        )
+        if spec is None or spec.loader is None:
+            raise SystemExit("could not load scripts/iiab_state_lib.py")
+        state_lib = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(state_lib)
+        wrapped = False
+        try:
+            state_lib.load_state_module()
+        except state_lib.LoadError:
+            wrapped = True
+        check(results, "state loader wraps module load failures", wrapped)
+
+
 def main() -> int:
     results: list[str] = []
     with tempfile.TemporaryDirectory() as directory:
@@ -562,6 +653,8 @@ def main() -> int:
         test_runrole(results, harness)
         print("Testing role lifecycle detection...")
         test_role_lifecycle_detection(results)
+        print("Testing iiab-state module load errors...")
+        test_state_load_errors(results)
     print(f"\n{len(results)} checks passed.")
     leftovers = list(ROOT_DIR.glob("runrole-tmp*.yml"))
     if leftovers:

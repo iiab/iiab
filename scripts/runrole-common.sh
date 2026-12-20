@@ -157,6 +157,7 @@ set_local_var() {
     local key=$1
     local value=$2
     local target
+    local dir
     local tmp
     local line
     local rest
@@ -165,9 +166,13 @@ set_local_var() {
     [ -f "$LOCAL_VARS_FILE" ] || return 1
 
     target=$(readlink -f "$LOCAL_VARS_FILE") || return 1
+    dir=$(dirname -- "$target")
     tmp=$(mktemp "${target}.XXXXXX") || return 1
-    chmod --reference="$target" "$tmp" || { rm -f "$tmp"; return 1; }
-    chown --reference="$target" "$tmp" 2>/dev/null || true
+    if ! chown --reference="$target" "$tmp" ||
+        ! chmod --reference="$target" "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
     while IFS= read -r line || [ -n "$line" ]; do
         if [[ $line == "${key}:"* ]]; then
             rest=${line#"${key}:"}
@@ -192,7 +197,15 @@ set_local_var() {
         printf '%s: %s\n' "$key" "$value" >> "$tmp" || { rm -f "$tmp"; return 1; }
     fi
 
-    sync "$tmp" && mv -f "$tmp" "$target" || { rm -f "$tmp"; return 1; }
+    if ! sync "$tmp"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    if ! mv -f "$tmp" "$target"; then
+        rm -f "$tmp"
+        return 1
+    fi
+    sync -- "$dir"
 }
 
 var_source() {
