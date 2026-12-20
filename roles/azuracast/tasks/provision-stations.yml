@@ -12,6 +12,11 @@
 
 # REMOVE DEMO OBJECTS CREATED BY 'azuracast:setup --load-fixtures'
 
+- name: Check whether AzuraCast fixture cleanup is pending
+  stat:
+    path: "{{ azuracast_fixture_cleanup_file }}"
+  register: _ac_fixture_cleanup
+
 - name: List AzuraCast stations
   uri:
     url: "{{ azuracast_api_url }}/admin/stations"
@@ -35,7 +40,7 @@
   loop: "{{ _ac_stations | selectattr('short_name', 'equalto', 'azuratest_radio') | list }}"
   loop_control:
     label: "{{ item.name }}"
-  when: _ac_fixtures_loaded | default(false) | bool
+  when: _ac_fixture_cleanup.stat.exists
 
 - name: List AzuraCast users
   uri:
@@ -60,7 +65,13 @@
   loop: "{{ _ac_users | selectattr('email', 'equalto', 'demo@azuracast.com') | list }}"
   loop_control:
     label: "{{ item.email }}"
-  when: _ac_fixtures_loaded | default(false) | bool
+  when: _ac_fixture_cleanup.stat.exists
+
+- name: Clear the completed AzuraCast fixture cleanup marker
+  file:
+    path: "{{ azuracast_fixture_cleanup_file }}"
+    state: absent
+  when: _ac_fixture_cleanup.stat.exists
 
 # CREATE STATIONS
 
@@ -98,7 +109,7 @@
       enable_requests: false
       enable_streamers: false
       is_enabled: true
-      timezone: "{{ iiab_timezone }}"
+      timezone: "{{ _azuracast_timezone }}"
     status_code: [200, 201]
   loop: "{{ azuracast_stations }}"
   loop_control:

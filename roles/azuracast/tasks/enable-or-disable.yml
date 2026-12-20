@@ -20,6 +20,11 @@
   systemd:
     daemon_reload: yes
 
+- name: Check whether an AzuraCast restart is pending
+  stat:
+    path: "{{ azuracast_restart_pending_file }}"
+  register: _azuracast_restart_pending
+
 
 - name: Enable AzuraCast
   when: azuracast_enabled
@@ -40,8 +45,18 @@
             'restarted'
             if _azuracast_service_template.changed
             or (azuracast_config_changed | default(false) | bool)
+            or _azuracast_restart_pending.stat.exists
             else 'started'
           }}
+
+    - name: Clear the completed AzuraCast restart marker
+      file:
+        path: "{{ azuracast_restart_pending_file }}"
+        state: absent
+      when:
+        - _azuracast_service_template.changed
+          or (azuracast_config_changed | default(false) | bool)
+          or _azuracast_restart_pending.stat.exists
 
     - name: Enable & start the AzuraCast health-check timer
       systemd:

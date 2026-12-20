@@ -21,18 +21,29 @@
     fail_msg: "PLEASE GIVE VARIABLE 'azuracast_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
     quiet: yes
 
+- name: Validate AzuraCast's timezone compatibility
+  include_tasks: timezone.yml
+
 - name: Validate AzuraCast station identifiers
   assert:
     that:
       - item.name is defined
-      - item.short_name | default('') is match('^[a-z0-9_-]+$')
+      - item.short_name | default('') is match('^[a-z][a-z0-9_-]*$')
     fail_msg: >-
       Each azuracast_stations entry needs a name and a short_name containing
-      only lowercase letters, numbers, underscores, or hyphens.
+      a leading lowercase letter followed by lowercase letters, numbers,
+      underscores, or hyphens.
     quiet: yes
   loop: "{{ azuracast_stations }}"
   loop_control:
     label: "{{ item.short_name | default('undefined') }}"
+
+- name: Reject duplicate AzuraCast station identifiers
+  assert:
+    that:
+      - (azuracast_stations | map(attribute='short_name') | list | unique | list | length) == (azuracast_stations | length)
+    fail_msg: "Each azuracast_stations entry must have a unique short_name."
+    quiet: yes
 
 
 - block:
@@ -63,10 +74,6 @@
       when:
         - azuracast_enabled
         - azuracast_provision | bool
-
-    - name: Remove the retired /radio listener feature
-      include_tasks: remove-radio.yml
-      when: not is_proot
 
     - name: Add 'azuracast' variable values to {{ iiab_ini_file }}
       ini_file:

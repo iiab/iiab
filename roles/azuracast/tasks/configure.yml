@@ -11,6 +11,23 @@
       {%- endfor -%}
       {{ ports | join(',') }}
 
+- name: Read AzuraCast's installed release channel
+  shell: "awk -F= '$1 == \"AZURACAST_VERSION\" { print $2; exit }' {{ azuracast_host_dir }}/.env"
+  register: _azuracast_installed_channel
+  changed_when: false
+  failed_when: false
+
+- name: Refuse to change AzuraCast's release channel after installation
+  assert:
+    that:
+      - _azuracast_installed_channel.stdout | trim == azuracast_release_channel
+    fail_msg: >-
+      AzuraCast is installed with release channel
+      '{{ _azuracast_installed_channel.stdout | trim | default('unknown', true) }}',
+      but IIAB is configured for '{{ azuracast_release_channel }}'. Change
+      azuracast_release_channel back to the installed value; switching
+      channels after installation is not supported.
+
 - name: Update AzuraCast's Compose environment
   lineinfile:
     path: "{{ azuracast_host_dir }}/.env"
@@ -18,8 +35,6 @@
     line: "{{ item.key }}={{ item.value }}"
     create: false
   loop:
-    - key: AZURACAST_VERSION
-      value: "{{ azuracast_release_channel }}"
     - key: AZURACAST_HTTP_PORT
       value: "{{ azuracast_http_port }}"
     - key: AZURACAST_HTTPS_PORT
@@ -39,8 +54,6 @@
   loop:
     - key: APPLICATION_ENV
       value: production
-    - key: AZURACAST_VERSION
-      value: "{{ azuracast_release_channel }}"
     - key: AUTO_ASSIGN_PORT_MIN
       value: "{{ azuracast_port_range_prefix }}000"
     - key: AUTO_ASSIGN_PORT_MAX
@@ -56,3 +69,14 @@
         _azuracast_dotenv_changes.changed
         or _azuracast_appenv_changes.changed
       }}
+
+- name: Record that an AzuraCast restart is pending
+  file:
+    path: "{{ azuracast_restart_pending_file }}"
+    state: touch
+    owner: root
+    group: root
+    mode: '0600'
+    access_time: preserve
+    modification_time: preserve
+  when: azuracast_config_changed | bool

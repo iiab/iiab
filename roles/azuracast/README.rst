@@ -49,7 +49,7 @@ The main field-deployment variables are:
 * ``azuracast_provision`` (``True``): create the first administrator and provision stations and playlists.
 * ``azuracast_admin_email`` (``admin@<hostname>.<domain>``): first administrator's e-mail address; used only during bootstrap.
 * ``azuracast_instance_name`` (``IIAB Radio``): AzuraCast instance name; used only during bootstrap.
-* ``azuracast_stations``: desired stations and playlists.  ``short_name`` must contain only lowercase letters, numbers, ``_`` or ``-``.  Removing an entry does not delete a station, and changing its short name creates a new station.  A station's timezone is set when it is created; changing ``iiab_timezone`` later does not update existing stations.
+* ``azuracast_stations``: desired stations and playlists.  ``short_name`` must start with a lowercase letter and then contain only lowercase letters, numbers, ``_`` or ``-``.  Removing an entry does not delete a station, and changing its short name creates a new station.  A station's timezone is set when it is created; changing ``iiab_timezone`` later does not update existing stations.
 * ``azuracast_health_interval`` (``5min``), ``azuracast_health_failure_threshold`` (``2``), and ``azuracast_health_webhook_url`` (empty): health-check settings; changes apply when the role is re-run.
 
 Declare channels in ``/etc/iiab/local_vars.yml``::
@@ -83,10 +83,6 @@ an installed AzuraCast that is still running while ``azuracast_enabled`` is
 ``False``, it writes ``azuracast_enabled: True`` to
 ``/etc/iiab/local_vars.yml`` and preserves that state.  Review that setting
 before re-running the role if you want AzuraCast stopped.
-
-The role removes the retired IIAB listener files and NGINX configuration when
-it is re-run.  AzuraCast's own console and station configuration are not
-removed.
 
 Files
 -----

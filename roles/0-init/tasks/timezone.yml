@@ -1,40 +1,27 @@
 ---
 # Avoid ansible_date_time.tz abbreviations: values such as IST are ambiguous,
 # and ansible_date_time can describe the controller rather than the target
-# during image builds.  timedatectl is also unavailable in chroots.
-# Normalize zoneinfo aliases because AzuraCast expects canonical timezone names.
+# during image builds. timedatectl is also unavailable in chroots.
 - name: Read the system's IANA timezone
   shell: |
-    normalize_timezone() {
-      timezone="$1"
-      case "$timezone" in
-        posix/*|right/*)
-          timezone="${timezone#*/}"
-          ;;
-      esac
-      if [ -f "/usr/share/zoneinfo/$timezone" ]; then
-        printf '%s\n' "$timezone"
-      else
-        printf 'UTC\n'
-      fi
-    }
-
     if [ -L /etc/localtime ]; then
       localtime=$(readlink -f /etc/localtime 2>/dev/null || true)
       case "$localtime" in
         /usr/share/zoneinfo/*)
-          normalize_timezone "${localtime#/usr/share/zoneinfo/}"
-          ;;
-        *)
-          printf 'UTC\n'
+          timezone="${localtime#/usr/share/zoneinfo/}"
+          timezone="${timezone#posix/}"
+          timezone="${timezone#right/}"
+          [ -n "$timezone" ] && printf '%s\n' "$timezone" && exit 0
           ;;
       esac
-    elif [ -r /etc/timezone ]; then
-      timezone=$(awk 'NR == 1 { gsub(/^[ \t]+|[ \t\r]+$/, ""); print; exit }' /etc/timezone)
-      normalize_timezone "$timezone"
-    else
-      printf 'UTC\n'
     fi
+
+    if [ -r /etc/timezone ]; then
+      timezone=$(awk 'NR == 1 { gsub(/^[ \t]+|[ \t\r]+$/, ""); print; exit }' /etc/timezone)
+      [ -n "$timezone" ] && printf '%s\n' "$timezone" && exit 0
+    fi
+
+    printf 'UTC\n'
   register: iiab_timezone_detected
   changed_when: false
   when: iiab_timezone == 'auto'
@@ -43,22 +30,3 @@
   set_fact:
     iiab_timezone: "{{ iiab_timezone_detected.stdout | trim | default('UTC', true) }}"
   when: iiab_timezone == 'auto'
-
-- name: Check that the IIAB timezone is a known zoneinfo identifier
-  stat:
-    path: "/usr/share/zoneinfo/{{ iiab_timezone }}"
-  register: _iiab_timezone_file
-
-- name: Validate the IIAB timezone
-  assert:
-    that:
-      - iiab_timezone != 'auto'
-      - iiab_timezone | length > 0
-      - not iiab_timezone.startswith('/')
-      - not iiab_timezone.startswith('posix/')
-      - not iiab_timezone.startswith('right/')
-      - "'..' not in iiab_timezone.split('/')"
-      - _iiab_timezone_file.stat.exists
-    fail_msg: >-
-      iiab_timezone must name a canonical zoneinfo timezone accepted by
-      AzuraCast (for example America/New_York or UTC), not {{ iiab_timezone }}.

@@ -8,11 +8,11 @@ set -eu
 PORT="{{ azuracast_http_port }}"
 HOST_DIR="{{ azuracast_host_dir }}"
 API_KEY_FILE="{{ azuracast_api_key_file }}"
+CHECK_STATIONS="{{ '1' if azuracast_provision | bool else '0' }}"
 STATE_FILE="{{ iiab_etc_path }}/azuracast-healthcheck.state"
 WEBHOOK={{ azuracast_health_webhook_url | quote }}
 FAILURE_THRESHOLD="{{ azuracast_health_failure_threshold }}"
 LOG_TAG="iiab-radio"
-API_KEY=""
 
 OK=1
 RESTARTED=0
@@ -23,10 +23,6 @@ FAILURE_COUNT=0
 
 if [ -r "$STATE_FILE" ]; then
     IFS=' ' read -r PREVIOUS_STATE FAILURE_COUNT < "$STATE_FILE" || true
-fi
-
-if [ -r "$API_KEY_FILE" ]; then
-    API_KEY=$(tr -d '\r\n' < "$API_KEY_FILE")
 fi
 
 case "$PREVIOUS_STATE" in
@@ -57,14 +53,8 @@ web_ok() {
 
 station_nowplaying() {
     station="$1"
-    if [ -n "$API_KEY" ]; then
-        curl -fsS -m 15 \
-            -H "Authorization: Bearer $API_KEY" \
-            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
-    else
-        curl -fsS -m 15 \
-            "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
-    fi
+    curl -fsS -m 15 \
+        "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
 }
 
 station_ok() {
@@ -85,7 +75,15 @@ stations_ok() {
     return "$STATION_FAILED"
 }
 
+stations_managed() {
+    [ "$CHECK_STATIONS" = 1 ] && [ -r "$API_KEY_FILE" ]
+}
+
 restart_failed_stations() {
+    if ! stations_managed; then
+        return 0
+    fi
+    :
 {% for station in azuracast_stations %}
     if ! station_ok "{{ station.short_name }}"; then
         /usr/local/bin/iiab-azuracast-cli azuracast:radio:restart \
@@ -95,8 +93,10 @@ restart_failed_stations() {
 }
 
 status_ok() {
-    web_ok{% if azuracast_provision | bool %} && stations_ok{% endif %}
-
+    web_ok || return 1
+    if stations_managed; then
+        stations_ok
+    fi
 }
 
 save_state() {
@@ -208,7 +208,9 @@ fi
 JSON=$(printf '{"ok": %s, "state": "%s", "checked": "%s", "restarted": %s, "detail": "%s"}' \
     "$OK_JSON" "$CURRENT_STATE" "$NOW" "$RESTARTED_JSON" "$DETAIL")
 
-if [ "$OK" = 0 ]; then
+if [ "$SUPPRESSED" = 1 ]; then
+    logger -t "$LOG_TAG" "skipped: ${DETAIL:-unknown}"
+elif [ "$OK" = 0 ]; then
     logger -t "$LOG_TAG" "ok${DETAIL:+ ($DETAIL)}"
 else
     logger -t "$LOG_TAG" "FAILED: ${DETAIL:-unknown}"
