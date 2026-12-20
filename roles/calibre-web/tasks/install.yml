@@ -136,7 +136,6 @@
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
     extra_args: --no-cache-dir --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
-  when: dpkg_arch.stdout in ['amd64', 'arm64']
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
 # https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
@@ -163,18 +162,25 @@
     virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
     extra_args: --no-cache-dir --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+  when: dpkg_arch.stdout is search("64")
+
+- name: Symlink {{ calibreweb_venv_path }}/bin/deno -> /usr/local/bin/deno
+  file:
+    state: link
+    src: "{{ calibreweb_venv_path }}/bin/deno"
+    path: /usr/local/bin/deno
+  when: dpkg_arch.stdout is search("64")
 
 # lb (library) and yt-dlp come from requirements.txt, into the venv above.
 # Keep library up to date there, link lb and yt-dlp for the command line (their
 # docs are in {{ calibreweb_venv_path }}/share, readable without root), then
 # remove the pipx copies of earlier installs.
 
-- name: Link deno, lb, and yt-dlp from {{ calibreweb_venv_path }}/bin/ into /usr/local/bin, and remove pipx's copies of library (and xklb)
+- name: Link lb and yt-dlp from {{ calibreweb_venv_path }}/bin/ into /usr/local/bin, and remove pipx's copies of library (and xklb)
   shell: |
     set -e
     ln -sf {{ calibreweb_venv_path }}/bin/lb /usr/local/bin/lb
     ln -sf {{ calibreweb_venv_path }}/bin/yt-dlp /usr/local/bin/yt-dlp
-    ln -sf {{ calibreweb_venv_path }}/bin/deno /usr/local/bin/deno
     if command -v pipx > /dev/null; then
         for p in library xklb; do
             if pipx list --short 2> /dev/null | grep -q "^$p "; then
