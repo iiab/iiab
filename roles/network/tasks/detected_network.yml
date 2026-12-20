@@ -40,13 +40,6 @@
     device_gw: "{{ discovered_wan_iface }}"
   when: ansible_facts.default_ipv4.gateway is defined
 
-# 2022-07-22: Moved to netplan.yml AND restart.yml (REMOVE DUPLICATE CODE LATER?!)
-# - name: Figure out netplan file name
-#   shell: ls /etc/netplan
-#   register: netplan
-#   ignore_errors: True # pre 17.10 doesn't use netplan
-#   when: is_ubuntu
-
 - name: Check if /etc/netplan exists
   stat:
     path: /etc/netplan
@@ -61,7 +54,6 @@
   set_fact:
     dhcpcd_result: "{{ ansible_facts.ansible_local.local_facts.dhcpcd }}"
 
-# 2022-07-22: Copied to netplan.yml (REMOVE DUPLICATE CODE LATER?!)
 - name: "Set 'systemd_networkd_active: True' if local_facts.systemd_networkd confirms"
   set_fact:
     systemd_networkd_active: True
@@ -74,14 +66,12 @@
 
 - name: Check /etc/network/interfaces for gateway
   shell: grep {{ device_gw }} /etc/network/interfaces | wc -l
-  #when: is_debuntu
   register: wan_file
 
 - name: Setting wan_in_interfaces
   set_fact:
     wan_in_interfaces: True
   when: wan_file.stdout | int > 0
-  #when: is_debuntu and (wan_file.stdout | int > 0)
 
 # WIRELESS -- if any wireless is detected as gateway, it becomes WAN
 - name: Look for any wireless interfaces
@@ -113,7 +103,6 @@
   when: wireless_list2.stdout is defined and item | trim != "ap0" and item | trim != "wld0"
   with_items:
     - "{{ wireless_list2.stdout_lines }}"
-#item | trim != discovered_wan_iface
 
 - name: Count WiFi ifaces
   shell: "ls -la /sys/class/net/*/phy80211 | awk -F / '{print $5}' | grep -v -e ap0 -e wld0 | wc -l"
@@ -195,29 +184,41 @@
   when: num_lan_interfaces != 0    # Var type 'integer' starting w/ ansible-core 2.19 -- previously var type had been 'AnsibleUnsafeText'
   register: lan_list_result
 
-# If 2 interfaces found in gateway mode, with one wifi, declare other to be wan
-#- name: In gateway mode with one wifi adapter, the other is WAN
-#  set_fact:
-#      iiab_wan_iface: "{{ discovered_lan_iface }}"
-#      iiab_lan_iface: "{{ discovered_wireless_iface }}"
-#      num_lan_interfaces: "1"
-#  when: iiab_lan_enabled and iiab_wan_enabled and num_lan_interfaces == "2" and discovered_wireless_iface != "none" and iiab_wan_iface == "none"
+# this is looks for slaves that are not part of br0
+# suppresses false positives in CI gathered when viewing ip a
+- name: Check for bridges in LAN list
+  shell:
+    cmd: ip -o link show {{ item | trim }} | grep -w master | grep -v br0 | awk -F ":" '{print $2}'
+  when: (lan_list_result.stdout_lines | default([])) | length > 0
+  register: lan_list_exclude
+  loop: "{{ lan_list_result.stdout_lines | default([]) }}"
+  failed_when: lan_list_exclude.rc not in [0, 1]
 
-# Select an adapter that is not WAN and not wireless
-# if there is more than one the last one wins
+- name: Inspect registered variable structures
+  when: num_lan_interfaces != 0
+  ansible.builtin.debug:
+    var: "{{ item }}"
+  loop:
+    - lan_list_result
+    - lan_list_exclude
+
+# this value is for recording and gating other tasks lets keep it simple for a single interface but the last match wins
+- name: Set 'discovered_wired_iface' that is not part of a bridge
+  set_fact:
+    discovered_wired_iface: "{{ item | trim }}"
+  loop: "{{ lan_list_result.stdout_lines | default([]) }}"
+  vars:
+    excluded_ifaces: "{{ lan_list_exclude.results | default([]) | map(attribute='stdout_lines') | flatten | map('trim') | list }}"
+  when:
+    - item | trim != ""
+    - item | trim not in excluded_ifaces
+
 - name: Fake out detection if rpi_image is defined
   set_fact:
     discovered_wireless_iface: wlan0
     hostapd_enabled: True
     can_be_ap: True
   when: rpi_image is defined
-
-- name: Set discovered_wired_iface if present
-  set_fact:
-    discovered_wired_iface: "{{ item | trim }}"
-  when: lan_list_result.stdout_lines is defined and item | trim != discovered_wireless_iface
-  with_items:
-    - "{{ lan_list_result.stdout_lines }}"
 
 - name: Set iiab_wireless_lan_iface to discovered_wireless_iface ({{ discovered_wireless_iface }}) if not none
   set_fact:
