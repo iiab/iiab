@@ -6,42 +6,15 @@
 # roles/pbx/tasks/freepbx.yml
 # roles/wordpress/tasks/install.yml
 
+# iiab_timezone is resolved by 0-init from the host's zoneinfo data before
+# this file runs, including when a role is invoked through ./runrole.
 
-# 2022-12-30: FYI ansible_date_time.tz provides TZ ABBREVIATIONS (equivalent
-# to 'date +%Z' output) which leads to serious ambiguity -- and not just (A)
-# seasonal EST/EDT ambiguities, or (B) floods of geographic synonyms for the
-# very same time zone!  More Seriously: (C) both commands above output "IST"
-# for both Israel Standard Time (+0200) AND India Standard Time (+0530).  Etc!
-#
-# While Ansible provides 2 other vars that (slightly) help disambiguate
-# (ansible_date_time.tz_dst and ansible_date_time.tz_offset), there's a far
-# better way -- which is to read the System TZ directly from Linux:
-#
-# timedatectl show -p Timezone --value
-#
-# This takes care of essentially everything (e.g. output "America/New_York")
-# by checking (1) symlink /etc/localtime then (2) text file /etc/timezone if
-# nec, then (3) if neither exist, "UTC" is declared (correctly!)  Potential
-# drawback: timedatectl is not easily usable within chroot environments.
-
-# 2025-01-29: Current GitHub Actions chroot environments for RPi (using guyot/arm-runner-action@v2) surface this error, after PR #3927 mainlined php-settings.yml...
-# "System has not been booted with systemd as init system (PID 1). Can't operate.\nFailed to connect to bus: Host is down"
-# ...which might be mitigated in 2 ways:
-# 1) Try spawning these "guyot/arm-runner-action@v2" GHA workflows with...  use_systemd_nspawn: true
-# 2) Weaken timedatectl command just below, trying this instead...  shell: readlink /etc/localtime | sed 's#^/usr/share/zoneinfo/##'
-
-- name: Extract Time Zone from symlink /etc/localtime, text file /etc/timezone, or if all else fails declare Etc/UTC
-  # command: timedatectl show -p Timezone --value
-  # 2025-02-01: "guyot/arm-runner-action@v2" GHA workflows don't seem to work with "use_systemd_nspawn: true", so hack in the equivalent of timedatectl...
-  shell: tmp=$(readlink /etc/localtime) && echo $tmp | sed 's|^/usr/share/zoneinfo/||' || cat /etc/timezone || echo Etc/UTC
-  register: tz_cli
-
-- name: Store 'date.timezone = {{ tz_cli.stdout }}' (from above) in /etc/php/{{ php_version }}/fpm/php.ini and /etc/php/{{ php_version }}/cli/php.ini
+- name: Store 'date.timezone = {{ iiab_timezone }}' in /etc/php/{{ php_version }}/fpm/php.ini and /etc/php/{{ php_version }}/cli/php.ini
   ini_file:
     path: "{{ item }}"
     section: Date
     option: date.timezone
-    value: "{{ tz_cli.stdout }}"    # e.g. America/New_York or UTC
+    value: "{{ iiab_timezone }}"    # e.g. America/New_York or UTC
   with_items:
     - /etc/php/{{ php_version }}/fpm/php.ini
     - /etc/php/{{ php_version }}/cli/php.ini
