@@ -224,8 +224,6 @@ echo "found: $found"
 echo "iiab_gateway_enabled: $iiab_gateway_enabled"
 echo
 
-# Claude 1
-#if ! echo "$found" | grep -q "$wan"; then
 if [ -n "$found" ] && ! printf '%s\n' "$found" | grep -qxF -- "$wan"; then
     echo "wan: not in iiab.env"
     while read -r line; do
@@ -306,11 +304,6 @@ fi
 # AI says it's the other way with reload
 #ufw disable > /dev/null
 # the above was the fix for dup'ed rules
-
-# set policies
-ufw default deny incoming > /dev/null
-ufw default allow outgoing > /dev/null
-ufw default reject routed > /dev/null
 
 # use to prevent creation of dated backup files with ufw --force reset
 #while ufw status numbered | grep -q '^\[ *[0-9]\+\]'; do
@@ -397,9 +390,9 @@ fi
 # DNAT change together.
 if is_true "$captiveportal_enabled" && [ "$lan" != "none" ] && ! is_true "$iiab_gateway_enabled"; then
     if is_true "$captiveportal_log_probes"; then
-        NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 -m conntrack --ctstate NEW ! -d ${lan_ip} -j LOG --log-prefix \"WWW-ATTEMPT: \"\n"
+        NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 -m conntrack --ctstate NEW ! -d $lan_ip/$lan_netmask -j LOG --log-prefix \"WWW-ATTEMPT: \"\n"
     fi
-    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:80\n"
+    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d $lan_ip/$lan_netmask -j DNAT --to-destination ${lan_ip}:80\n"
 elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
 fi
@@ -435,8 +428,16 @@ while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
 done
 
 do_nat
+
+wanted="Default: deny (incoming), allow (outgoing), reject (routed)"
+active=$(ufw status verbose | grep Default)
+if [ "$wanted" != "$active" ]; then
+    # set policies and enable
+    ufw default deny incoming > /dev/null
+    ufw default allow outgoing > /dev/null
+    ufw default reject routed > /dev/null
+fi
 ufw --force enable
-ufw reload
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
 # captiveportal role, so activate or remove its rendered dnsmasq fragment here.
