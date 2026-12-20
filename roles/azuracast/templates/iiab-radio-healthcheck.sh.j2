@@ -40,10 +40,10 @@ if [ "$FAILURE_THRESHOLD" -lt 1 ]; then
 fi
 
 compose() {
-    if docker compose version >/dev/null 2>&1; then
-        docker compose "$@"
+    if timeout 120 docker compose version >/dev/null 2>&1; then
+        timeout 120 docker compose "$@"
     else
-        docker-compose "$@"
+        timeout 120 docker-compose "$@"
     fi
 }
 
@@ -51,23 +51,32 @@ web_ok() {
     curl -fsS -m 15 "http://127.0.0.1:${PORT}/api/status" >/dev/null 2>&1
 }
 
-station_nowplaying() {
+# Prints "ok", "fail", or "skip".  A 4xx means AzuraCast does not serve the
+# station publicly (disabled, or public page off), so it is not checked.
+station_status() {
     station="$1"
-    curl -fsS -m 15 \
-        "http://127.0.0.1:${PORT}/api/nowplaying/${station}"
-}
-
-station_ok() {
-    station="$1"
-    station_nowplaying "$station" 2>/dev/null \
-        | grep -Eq '"is_online"[[:space:]]*:[[:space:]]*true'
+    body=$(mktemp)
+    code=$(curl -sS -m 15 -o "$body" -w '%{http_code}' \
+        "http://127.0.0.1:${PORT}/api/nowplaying/${station}" 2>/dev/null) || code=000
+    case "$code" in
+        2??)
+            if grep -Eq '"is_online"[[:space:]]*:[[:space:]]*true' "$body"; then
+                echo ok
+            else
+                echo fail
+            fi
+            ;;
+        4??) echo skip ;;
+        *) echo fail ;;
+    esac
+    rm -f "$body"
 }
 
 stations_ok() {
     STATION_FAILURES=""
     STATION_FAILED=0
 {% for station in azuracast_stations %}
-    if ! station_ok "{{ station.short_name }}"; then
+    if [ "$(station_status "{{ station.short_name }}")" = fail ]; then
         STATION_FAILURES="${STATION_FAILURES:+$STATION_FAILURES, }{{ station.short_name }}"
         STATION_FAILED=1
     fi
@@ -85,7 +94,7 @@ restart_failed_stations() {
     fi
     :
 {% for station in azuracast_stations %}
-    if ! station_ok "{{ station.short_name }}"; then
+    if [ "$(station_status "{{ station.short_name }}")" = fail ]; then
         /usr/local/bin/iiab-azuracast-cli azuracast:radio:restart \
             "{{ station.short_name }}" >/dev/null 2>&1 || true
     fi
@@ -128,14 +137,14 @@ if [ "$SUPPRESSED" = 0 ]; then
         FAILURE_COUNT=$((FAILURE_COUNT + 1))
         DETAIL="missing $HOST_DIR"
     else
-        if ! docker info >/dev/null 2>&1; then
+        if ! timeout 60 docker info >/dev/null 2>&1; then
             RESTARTED=1
             DETAIL="docker daemon was not running"
             systemctl start docker >/dev/null 2>&1 || true
             sleep 10
         fi
 
-        if [ -z "$(docker ps --filter 'name=^azuracast$' --filter 'status=running' --quiet 2>/dev/null)" ]; then
+        if [ -z "$(timeout 60 docker ps --filter 'name=^azuracast$' --filter 'status=running' --quiet 2>/dev/null)" ]; then
             RESTARTED=1
             DETAIL="${DETAIL:+$DETAIL; }web container was not running"
             compose up -d >/dev/null 2>&1 || true
