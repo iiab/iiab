@@ -116,10 +116,6 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
-If you move the library directory in *Admin → Basic Configuration*, re-run this
-role (``./runrole calibre-web``) so nginx's ``/protected-stream/`` alias follows
-the new location. Until then, streamed video and large downloads return 404.
-
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
 its
