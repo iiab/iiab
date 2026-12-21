@@ -110,8 +110,8 @@ captiveportal_var_value() {
     echo "$value"
 }
 
-is_ufw_inactive() {
-    sudo ufw status | grep -q "inactive"
+is_ufw_enabled() {
+    grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf
 }
 
 do_wan() {
@@ -317,13 +317,11 @@ fi
 #    ufw --force delete 1 >/dev/null
 #done
 
-if is_ufw_inactive; then
-    ufw enable
+if is_ufw_enabled; then
+    while read -r num; do
+        ufw --force delete "$num" >/dev/null
+    done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
 fi
-
-while read -r num; do
-    ufw --force delete "$num" >/dev/null
-done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
 
 for db_port in 111 3306 5432 5984; do
     ufw deny to any port "$db_port" comment 'iiab-gen-iptables'
@@ -431,28 +429,31 @@ if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$
     done <<< "$found"
 fi
 
-# solely to remove jumps from running kernel to prevent dupilcate rules
-# appearing - on reboot the rules are loaded from UFW
-while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
-    $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
-done
-while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
-    $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
-done
-
 do_nat
 
-#wanted="Default: deny (incoming), allow (outgoing), reject (routed)"
-#active=$(ufw status verbose | grep Default || true)
-#if [ "$wanted" != "$active" ]; then
-# work on already running ufw install but failed on new fresh
-if is_ufw_inactive; then
-    # set policies and enable
+wanted="Default: deny (incoming), allow (outgoing), reject (routed)"
+active=$(ufw status verbose | grep Default || true)
+
+if [ "$wanted" != "$active" ]; then
+    # set policies
     ufw default deny incoming > /dev/null
     ufw default allow outgoing > /dev/null
     ufw default reject routed > /dev/null
+    # solely to remove jumps from running kernel to prevent dupilcate rules
+    # appearing due to do_nat - each default call is basically a restart
+    # on reboot the rules are loaded from UFW init routine
+    while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
+        $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
+    done
+    while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
+        $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
+    done
+fi
+if ! is_ufw_enabled; then
+    # and enable
     ufw --force enable
 else
+    # already running
     ufw reload
 fi
 
