@@ -12,6 +12,7 @@
 #   1 = only IPv4 ssh                                                          #
 #   2 = both IPv4 & IPv6 http-or-https (for Admin Console's box.lan/admin too) #
 #   3 = only IPv4 ssh + http-or-https + common IIAB services <--  DEFAULT      #
+#   Note: Transmission & Internet Archive both open IPv6 also                  #                                                      #
 #   4 = only IPv4 ssh + http-or-https + common IIAB services + Samba           #
 #   5 = all but databases                                                      #
 #                                                                              #
@@ -114,11 +115,18 @@ is_ufw_enabled() {
     grep -qi '^ENABLED=yes' /etc/ufw/ufw.conf
 }
 
+protect_DBs() {
+    for db_port in 111 3306 5432 5984; do
+        ufw deny in on "$1" to any port "$db_port" comment 'iiab-gen-iptables'
+    done
+}
+
 do_wan() {
     local target_wan="${1:-$wan}"
     echo "Default gateway device: $target_wan"
     # 0.0.0.0/0 means IPv4 only - without both
     # 1 = ssh only
+    protect_DBs "$target_wan"
     if [ "$ports_externally_visible" -ge 1 ]; then
         ufw allow in on $target_wan from 0.0.0.0/0 to any port $sshd_port proto tcp comment 'iiab-gen-iptables'
     fi
@@ -317,17 +325,14 @@ fi
 #    ufw --force delete 1 >/dev/null
 #done
 
-if is_ufw_enabled; then
-    while read -r num; do
-        ufw --force delete "$num" >/dev/null
-    done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
-fi
-
-for db_port in 111 3306 5432 5984; do
-    ufw deny to any port "$db_port" comment 'iiab-gen-iptables'
-done
+# ufw status numbered and ufw delete work on the underlying rule files even
+# when UFW is inactive, preventing duplicate rules upon re-enabling.
+while read -r num; do
+    ufw --force delete "$num" >/dev/null
+done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
 
 if [ "$lan" != "none" ]; then
+    protect_DBs "$lan"
     # captiveportal needs forwarding also see https://github.com/chapmanjacobd/iiab/pull/16#issuecomment-7413510052
     # enabled here to ensure ufw doesn't turn sysctl value off
     sed -i -E 's/^#\s*(net\/ipv4\/ip_forward\s*=\s*1)/\1/' /etc/ufw/sysctl.conf
@@ -422,7 +427,7 @@ if [ "$wan" != "none" ]; then
 fi
 
 # Build dynamic NAT rules for /etc/ufw/before.rules
-if [ "$wan" != "none" ] && [ -n "$found" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
+if [ "$wan" != "none" ] && [ "$found" != "" ] && [ "$lan" != "none" ] && is_true "$iiab_gateway_enabled"; then
     while IFS= read -r dev; do
         [ -z "$dev" ] && continue
         NAT_POST="${NAT_POST}-A IIAB-POSTROUTING -o ${dev} -j MASQUERADE\n"
@@ -439,16 +444,19 @@ if [ "$wanted" != "$active" ]; then
     ufw default deny incoming > /dev/null
     ufw default allow outgoing > /dev/null
     ufw default reject routed > /dev/null
-    # solely to remove jumps from running kernel to prevent dupilcate rules
-    # appearing due to do_nat - each default call is basically a restart
+    # each default call is basically a restart
     # on reboot the rules are loaded from UFW init routine
-    while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
-        $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
-    done
-    while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
-        $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
-    done
 fi
+
+# Running ufw reload afterwards re-processes /etc/ufw/before.rules without
+# flushing the nat table's PREROUTING/POSTROUTING chains, causing duplicate
+# jumps to IIAB-PREROUTING and IIAB-POSTROUTING to accumulate on every execution.
+while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
+    $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
+done
+while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
+    $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
+done
 if ! is_ufw_enabled; then
     # and enable
     ufw --force enable
