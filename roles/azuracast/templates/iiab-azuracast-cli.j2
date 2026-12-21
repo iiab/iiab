@@ -4,6 +4,16 @@
 # container because docker exec cannot isolate the container root filesystem.
 set -e
 
+# --count-users prints the integer row count of AzuraCast's users table, so
+# callers never have to interpret localized or formatted CLI text.
+entrypoint=/usr/local/bin/azuracast_cli
+if [ "${1:-}" = "--count-users" ]; then
+    # timeout runs inside the container: killing the docker exec client alone
+    # would leave the php process and its DB connection running.
+    entrypoint=timeout
+    set -- 60 php -r 'echo (new PDO("mysql:host=".(getenv("MYSQL_HOST") ?: "127.0.0.1").";port=".(getenv("MYSQL_PORT") ?: 3306).";dbname=".(getenv("MYSQL_DATABASE") ?: "azuracast"), getenv("MYSQL_USER") ?: "azuracast", getenv("MYSQL_PASSWORD") ?: "azur4c457"))->query("SELECT COUNT(*) FROM users")->fetchColumn(), "\n";'
+fi
+
 if [ -r /proc/1/root ] &&
    [ "$(stat -L -c '%d:%i' /proc/1/root 2>/dev/null)" !=
      "$(stat -c '%d:%i' / 2>/dev/null)" ]; then
@@ -23,7 +33,7 @@ if [ -r /proc/1/root ] &&
         -e INIT_INSTANCE_NAME \
         --user=azuracast \
         --workdir=/ \
-        --entrypoint=/usr/local/bin/azuracast_cli \
+        --entrypoint="$entrypoint" \
         "$image" "$@"
 fi
 
@@ -37,4 +47,4 @@ exec env -u XDG_RUNTIME_DIR docker exec \
     --env INIT_INSTANCE_NAME \
     --user=azuracast \
     --workdir=/ \
-    azuracast /usr/local/bin/azuracast_cli "$@"
+    azuracast "$entrypoint" "$@"
