@@ -135,7 +135,7 @@
     #virtualenv_site_packages: no
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
-    extra_args: --no-cache-dir --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+    extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
 # https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
@@ -153,23 +153,12 @@
 # has the audio/video feature (scripts/lb-wrapper, which janeczku/calibre-web lacks). Calibre-Web
 # runs scripts/lb-wrapper from its checkout, and scripts/yt-dlp-updater moves yt-dlp to nightly:
 # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
+# On a box installed earlier, 'iiab-update -f' upgrades library and removes the old
+# /usr/local/bin/lb-wrapper and pipx's copies of library and xklb.
 - name: Check whether {{ calibreweb_src_path }} has the audio/video feature (scripts/lb-wrapper)
   stat:
     path: "{{ calibreweb_src_path }}/scripts/lb-wrapper"
   register: calibreweb_lb_wrapper
-
-- name: Remove the old copy of lb-wrapper from /usr/local/bin (Calibre-Web runs the one in its checkout)
-  file:
-    path: /usr/local/bin/lb-wrapper
-    state: absent
-
-- name: Upgrade library in {{ calibreweb_venv_path }} within requirements.txt (pip -r keeps any version that meets it)
-  pip:
-    name: library
-    state: latest
-    virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
-    extra_args: "--no-cache-dir --prefer-binary -c {{ calibreweb_src_path }}/requirements.txt"
-  when: calibreweb_lb_wrapper.stat.exists
 
 # A link fails in red when lb or yt-dlp is missing from the venv, and the install goes on,
 # so Calibre-Web keeps serving its books.
@@ -182,19 +171,6 @@
     - lb
     - yt-dlp
   ignore_errors: True
-  when: calibreweb_lb_wrapper.stat.exists
-
-- name: Remove pipx's copies of library (and xklb) from earlier installs
-  shell: |
-    if command -v pipx > /dev/null; then
-        for p in library xklb; do
-            if pipx list --short 2> /dev/null | grep -q "^$p "; then
-                pipx uninstall $p && echo "removed $p" || echo "WARNING: pipx uninstall $p failed"
-            fi
-        done
-    fi
-  register: calibreweb_pipx_removed
-  changed_when: "'removed' in calibreweb_pipx_removed.stdout"
   when: calibreweb_lb_wrapper.stat.exists
 
 # yt-dlp needs a JavaScript runtime to download from YouTube, and looks for
