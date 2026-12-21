@@ -44,6 +44,30 @@
 # TO DO: restore http://box/libros & http://box/livres etc, alongside English (#2195)
 # RELATED: https://github.com/janeczku/calibre-web/wiki/Setup-Reverse-Proxy
 
+# The nginx alias must match the library directory Calibre-Web serves from (its
+# config_calibre_dir setting), so read it from app.db. Re-run this role after moving the library.
+- name: Check whether {{ calibreweb_config }}/{{ calibreweb_settings_database }} exists
+  stat:
+    path: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+  register: calibreweb_appdb_stat
+  when: calibreweb_enabled
+
+- name: Read config_calibre_dir from {{ calibreweb_config }}/{{ calibreweb_settings_database }}
+  command:
+    argv:
+      - python3
+      - -c
+      - "import sqlite3, sys; print(sqlite3.connect(sys.argv[1]).execute('SELECT config_calibre_dir FROM settings').fetchone()[0])"
+      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+  register: calibreweb_library_read
+  changed_when: false
+  when: calibreweb_enabled and calibreweb_appdb_stat.stat.exists
+
+- name: Use {{ calibreweb_home }} as the library directory when config_calibre_dir is not yet known
+  set_fact:
+    calibreweb_library_dir: "{{ calibreweb_library_read.stdout | trim | regex_replace('/$', '') if (calibreweb_library_read is defined and calibreweb_library_read.rc | default(1) == 0) else calibreweb_home }}"
+  when: calibreweb_enabled
+
 - name: Enable http://box{{ calibreweb_url1 }} via NGINX, by installing {{ nginx_conf_dir }}/calibre-web-nginx.conf from template    # http://box/books
   template:
     src: calibre-web-nginx.conf.j2
