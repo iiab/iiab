@@ -9,17 +9,17 @@
 
 - name: Read install/enabled values for all checklist entries
   set_fact:
-    install_values: "{{ query('vars', *(vars_checklist | map('regex_replace', '$', '_install') | list)) }}"
-    enabled_values: "{{ query('vars', *(vars_checklist | map('regex_replace', '$', '_enabled') | list)) }}"
+    iiab_validate_install_values: "{{ query('vars', *(vars_checklist | map('regex_replace', '$', '_install') | list)) }}"
+    iiab_validate_enabled_values: "{{ query('vars', *(vars_checklist | map('regex_replace', '$', '_enabled') | list)) }}"
 
 - name: Find install/enabled conflicts
   set_fact:
-    install_enabled_conflicts: >-
+    iiab_validate_install_enabled_conflicts: >-
       {{
         vars_checklist
-        | zip(install_values, enabled_values)
-        | selectattr('1', 'equalto', false)
-        | selectattr('2', 'equalto', true)
+        | zip(iiab_validate_install_values, iiab_validate_enabled_values)
+        | rejectattr('1')
+        | selectattr('2')
         | map('first')
         | list
       }}
@@ -27,16 +27,7 @@
 - name: Verify that no install/enabled conflicts were found
   assert:
     that:
-      - install_enabled_conflicts | length == 0
-    fail_msg: |
-      DISALLOWED: {{ install_enabled_conflicts | length }} app(s) have
-      '<app>_install: False' with '<app>_enabled: True':
-
-      {% for item in install_enabled_conflicts %}
-        - {{ item }}_install: False with {{ item }}_enabled: True
-      {% endfor %}
-
-      Set '<app>_install: True' to install it, or set '<app>_enabled: False'
-      to leave it disabled.
+      - iiab_validate_install_enabled_conflicts | length == 0
+    fail_msg: "DISALLOWED: {{ iiab_validate_install_enabled_conflicts | length }} app(s) have '<app>_install: False' with '<app>_enabled: True' ({{ iiab_validate_install_enabled_conflicts | join(', ') }}). IIAB DOES NOT SUPPORT UNINSTALLS -- to leave an app disabled, set '<app>_enabled: False'; to keep it installed, set '<app>_install: True' (e.g. in /etc/iiab/local_vars.yml)."
     success_msg: "OK: all {{ vars_checklist | length }} install/enabled variable pairs are consistent; no conflicts found."
     quiet: no
