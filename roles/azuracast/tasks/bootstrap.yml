@@ -28,8 +28,11 @@
   when: _ac_accounts.rc != 0
 
 - name: Count AzuraCast user rows (integer, locale-independent)
-  command: /usr/local/bin/iiab-azuracast-cli --count-users
+  command: timeout 60 /usr/local/bin/iiab-azuracast-cli --count-users
   register: _ac_user_count
+  until: _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$')
+  retries: 6
+  delay: 5
   changed_when: false
   failed_when: false
 
@@ -40,19 +43,35 @@
   when: _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$')
 
 # Fallback only when the row count is unavailable. Purging needs proof of an
-# empty list, so any '@' in the output (an account, or anything unexpected) refuses.
+# empty list, so match the same email shape as before and let anything
+# ambiguous (including a stray '@' in a warning) refuse and keep the marker.
 - name: Classify AzuraCast's account-list output conservatively (fallback)
   set_fact:
-    _ac_accounts_present: "{{ '@' in _ac_accounts.stdout }}"
-    _ac_accounts_empty: "{{ '@' not in _ac_accounts.stdout and 'E-mail Address' in _ac_accounts.stdout }}"
+    _ac_accounts_present: >-
+      {{
+        _ac_accounts.stdout is
+        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+')
+      }}
+    _ac_accounts_empty: >-
+      {{
+        '@' not in _ac_accounts.stdout
+        and 'E-mail Address' in _ac_accounts.stdout
+      }}
   when: not (_ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$'))
 
-- name: Refuse to bootstrap when account-list output is ambiguous
+- name: Refuse to bootstrap when AzuraCast's account state is ambiguous
   fail:
-    msg: >-
+    msg: |
       Could not safely determine whether AzuraCast already has accounts.
-      Refusing the database-purging bootstrap; inspect the output and create
-      an API key manually if needed.
+      Refusing the database-purging bootstrap; inspect the output below and
+      create an API key manually if needed.
+
+      User count (rc={{ _ac_user_count.rc | default('not run') }}):
+      stdout: {{ _ac_user_count.stdout | default('') | trim }}
+      stderr: {{ _ac_user_count.stderr | default('') | trim }}
+
+      Account list output:
+      {{ _ac_accounts.stdout }}
   when:
     - not _ac_accounts_present
     - not _ac_accounts_empty
