@@ -21,26 +21,38 @@
   delay: 5
   changed_when: false
   failed_when: false
+  # Exhausted retries still mark the task failed; ignore that so the
+  # explicit failure below (and the fallbacks) see the registered result.
+  ignore_errors: true
 
 - name: Fail if AzuraCast's CLI is unreachable
   fail:
     msg: "Could not run AzuraCast's CLI after 10 minutes (rc={{ _ac_accounts.rc }}):\n{{ _ac_accounts.stderr | default('') }}"
   when: _ac_accounts.rc != 0
 
+# The CLI wrapper enforces the 60 s limit inside the container, so a stalled
+# count cannot leave a php process running after docker exec's client dies.
 - name: Count AzuraCast user rows (integer, locale-independent)
-  command: timeout 60 /usr/local/bin/iiab-azuracast-cli --count-users
+  command: /usr/local/bin/iiab-azuracast-cli --count-users
   register: _ac_user_count
   until: _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$')
   retries: 6
   delay: 5
   changed_when: false
   failed_when: false
+  ignore_errors: true
 
+- name: Record whether AzuraCast's row count is usable
+  set_fact:
+    _ac_count_known: "{{ _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$') }}"
+
+# Both signals must agree before purging: a zero row count and an account
+# list with no e-mail addresses in it.
 - name: Classify AzuraCast's accounts from the exact row count
   set_fact:
     _ac_accounts_present: "{{ _ac_user_count.stdout | trim | int > 0 }}"
-    _ac_accounts_empty: "{{ _ac_user_count.stdout | trim == '0' }}"
-  when: _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$')
+    _ac_accounts_empty: "{{ _ac_user_count.stdout | trim == '0' and '@' not in _ac_accounts.stdout }}"
+  when: _ac_count_known
 
 # Fallback only when the row count is unavailable. Purging needs proof of an
 # empty list, so match the same email shape as before and let anything
@@ -57,7 +69,7 @@
         '@' not in _ac_accounts.stdout
         and 'E-mail Address' in _ac_accounts.stdout
       }}
-  when: not (_ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$'))
+  when: not _ac_count_known
 
 - name: Refuse to bootstrap when AzuraCast's account state is ambiguous
   fail:
@@ -214,7 +226,10 @@
       {{ azuracast_api_key_file }}.
   when: _ac_accounts_present
 
+# Keep the marker when only the fallback heuristic saw accounts: it may have
+# matched a stray e-mail-shaped token, so retry on the next run.
 - name: Clear the pending-bootstrap marker
   file:
     path: "{{ azuracast_bootstrap_pending_file }}"
     state: absent
+  when: _ac_count_known or _ac_accounts_empty
