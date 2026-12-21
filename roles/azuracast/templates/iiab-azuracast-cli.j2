@@ -4,6 +4,14 @@
 # container because docker exec cannot isolate the container root filesystem.
 set -e
 
+# --count-users prints the integer row count of AzuraCast's users table, so
+# callers never have to interpret localized or formatted CLI text.
+entrypoint=/usr/local/bin/azuracast_cli
+if [ "${1:-}" = "--count-users" ]; then
+    entrypoint=php
+    set -- -r 'echo (new PDO("mysql:host=".getenv("MYSQL_HOST").";port=".(getenv("MYSQL_PORT") ?: 3306).";dbname=".getenv("MYSQL_DATABASE"), getenv("MYSQL_USER"), getenv("MYSQL_PASSWORD")))->query("SELECT COUNT(*) FROM users")->fetchColumn(), "\n";'
+fi
+
 if [ -r /proc/1/root ] &&
    [ "$(stat -L -c '%d:%i' /proc/1/root 2>/dev/null)" !=
      "$(stat -c '%d:%i' / 2>/dev/null)" ]; then
@@ -23,7 +31,7 @@ if [ -r /proc/1/root ] &&
         -e INIT_INSTANCE_NAME \
         --user=azuracast \
         --workdir=/ \
-        --entrypoint=/usr/local/bin/azuracast_cli \
+        --entrypoint="$entrypoint" \
         "$image" "$@"
 fi
 
@@ -37,4 +45,4 @@ exec env -u XDG_RUNTIME_DIR docker exec \
     --env INIT_INSTANCE_NAME \
     --user=azuracast \
     --workdir=/ \
-    azuracast /usr/local/bin/azuracast_cli "$@"
+    azuracast "$entrypoint" "$@"

@@ -27,19 +27,25 @@
     msg: "Could not run AzuraCast's CLI after 10 minutes (rc={{ _ac_accounts.rc }}):\n{{ _ac_accounts.stderr | default('') }}"
   when: _ac_accounts.rc != 0
 
-- name: Classify AzuraCast's account-list output conservatively
+- name: Count AzuraCast user rows (integer, locale-independent)
+  command: /usr/local/bin/iiab-azuracast-cli --count-users
+  register: _ac_user_count
+  changed_when: false
+  failed_when: false
+
+- name: Classify AzuraCast's accounts from the exact row count
   set_fact:
-    _ac_accounts_present: >-
-      {{
-        _ac_accounts.stdout is
-        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+')
-      }}
-    _ac_accounts_empty: >-
-      {{
-        not (_ac_accounts.stdout is
-        search('(?m)[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+'))
-        and _ac_accounts.stdout is search('E-mail Address')
-      }}
+    _ac_accounts_present: "{{ _ac_user_count.stdout | trim | int > 0 }}"
+    _ac_accounts_empty: "{{ _ac_user_count.stdout | trim == '0' }}"
+  when: _ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$')
+
+# Fallback only when the row count is unavailable. Purging needs proof of an
+# empty list, so any '@' in the output (an account, or anything unexpected) refuses.
+- name: Classify AzuraCast's account-list output conservatively (fallback)
+  set_fact:
+    _ac_accounts_present: "{{ '@' in _ac_accounts.stdout }}"
+    _ac_accounts_empty: "{{ '@' not in _ac_accounts.stdout and 'E-mail Address' in _ac_accounts.stdout }}"
+  when: not (_ac_user_count.rc == 0 and (_ac_user_count.stdout | trim) is match('^[0-9]+$'))
 
 - name: Refuse to bootstrap when account-list output is ambiguous
   fail:
