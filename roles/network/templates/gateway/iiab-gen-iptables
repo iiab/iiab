@@ -12,7 +12,7 @@
 #   1 = only IPv4 ssh                                                          #
 #   2 = both IPv4 & IPv6 http-or-https (for Admin Console's box.lan/admin too) #
 #   3 = only IPv4 ssh + http-or-https + common IIAB services <--  DEFAULT      #
-#   Note: Transmission & Internet Archive both open IPv6 also                  #                                                      #
+#   Note: Transmission, Internet Archive & PBX all open IPv6 also              #
 #   4 = only IPv4 ssh + http-or-https + common IIAB services + Samba           #
 #   5 = all but databases                                                      #
 #                                                                              #
@@ -39,12 +39,14 @@ set -e
 # Wait briefly for the xtables lock instead of failing when another tool is
 # updating the ruleset at the same time.
 IPTABLES="/sbin/iptables -w 5"
-# netfilter-persistent saves the rule set to /etc/iptables/rules.v4
-#IPTABLES_DATA=/etc/iptables.up.rules
+IP6TABLES="/sbin/ip6tables -w 5"
 BEFORE_RULES="/etc/ufw/before.rules"
+AFTER_RULES="/etc/ufw/after.rules"
+AFTER6_RULES="/etc/ufw/after6.rules"
 # Build dynamic NAT rules for /etc/ufw/before.rules
 NAT_PRE=""
 NAT_POST=""
+
 # Find the devices with a default route
 get_wan_devs() {
     ip route show default 2>/dev/null | awk '$1=="default" { for(i=1;i<NF;i++) if($i=="dev" && !s[$(i+1)]++) print $(i+1) }'
@@ -187,7 +189,10 @@ do_wan() {
         # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
         # explicitly so clients fail fast instead of retrying (captive portal).
         if is_true "$iiab_gateway_enabled" && is_true "$gw_block_https"; then
-            ufw route reject in on "$lan" out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            # covers both but there is an AI dispute over policy handling
+            #ufw route reject in on "$lan" out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            ufw route reject in on "$lan" from {{ iiab_lan_network }} out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            ufw route reject in on "$lan" from ::/0 out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
         fi
 
         # Typically False, to keep client machines (e.g. students) off the Internet
@@ -197,7 +202,10 @@ do_wan() {
         else
             # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
             # explicitly so clients fail fast instead of retrying (captive portal).
+            # covers both but there is an AI dispute over policy handling
+            #ufw route reject in on "$lan" out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
             ufw route reject in on "$lan" from {{ iiab_lan_network }} out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            ufw route reject in on "$lan" from ::/0 out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
         fi
     fi
 }
@@ -223,10 +231,70 @@ do_nat() {
     } >> "$BEFORE_RULES"
 }
 
+write_docker_user_rules() {
+    local rules_file=$1
+    local ipt_cmd=$2
+    local proto=$3   # "v4" or "v6"
+
+    # Strip any previous IIAB DOCKER block from the target rules file
+    sed -i '/^# BEGIN IIAB DOCKER$/,/^# END IIAB DOCKER$/d' "$rules_file"
+
+    # Only manage DOCKER-USER when Docker has created the chain for this family;
+    # otherwise ufw reload will fail trying to reference a missing chain.
+    if ! $ipt_cmd -S DOCKER-USER >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local docker_rules=""
+
+    if [ "$wan" != "none" ] && [ -n "$found" ]; then
+        while IFS= read -r dev; do
+            [ -z "$dev" ] && continue
+            docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n"
+
+            # Level 3+ exposes common IIAB services on IPv4 (matching do_wan level 3)
+            if [ "$proto" = "v4" ] && [ "$ports_externally_visible" -ge 3 ] && is_true "$azuracast_enabled"; then
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -p tcp -m conntrack --ctorigdstport ${azuracast_http_port} -j RETURN\n"
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -p tcp -m conntrack --ctorigdstport ${azuracast_https_port} -j RETURN\n"
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -p tcp -m conntrack --ctorigdstport ${azuracast_ports} -j RETURN\n"
+            fi
+
+            # Level 5 = all ports except databases
+            if [ "$ports_externally_visible" -eq 5 ]; then
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -p tcp -m multiport --dports 111,3306,5432,5984 -j DROP\n"
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -p udp -m multiport --dports 111,3306,5432,5984 -j DROP\n"
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -j RETURN\n"
+            else
+                # Drop all other unsolicited inbound WAN traffic to Docker containers
+                docker_rules="${docker_rules}-A DOCKER-USER -i ${dev} -j DROP\n"
+            fi
+        done <<< "$found"
+    fi
+
+    # Pass all non-WAN (e.g., LAN) traffic back to Docker's normal chains
+    docker_rules="${docker_rules}-A DOCKER-USER -j RETURN\n"
+
+    # Inject the updated *filter block
+    {
+        echo "# BEGIN IIAB DOCKER"
+        echo "*filter"
+        echo ":DOCKER-USER - [0:0]"
+        printf "%b" "$docker_rules"
+        echo "COMMIT"
+        echo "# END IIAB DOCKER"
+    } >> "$rules_file"
+}
+
+do_docker_user() {
+    write_docker_user_rules "$AFTER_RULES" "$IPTABLES" "v4"
+    if [ -f "$AFTER6_RULES" ]; then
+        write_docker_user_rules "$AFTER6_RULES" "$IP6TABLES" "v6"
+    fi
+}
+
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
-found=$(get_wan_devs)
 iiab_gateway_enabled=$IIAB_GATEWAY_ENABLED
 echo
 echo "Extracted 3 network vars from /etc/iiab/iiab.env :"
@@ -259,10 +327,11 @@ ports_externally_visible=$(iiab_var_value ports_externally_visible)
 sshd_port=$(iiab_var_value sshd_port)
 gui_port=$(iiab_var_value gui_port)
 #nginx_port=$(iiab_var_value nginx_port)
-# handled in DOCKER chains and jumps
-#azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)100
-#azuracast_https_port=$(iiab_var_value azuracast_https_port)
-#azuracast_http_port=$(iiab_var_value azuracast_http_port)
+# handled in DOCKER chains and jumps also
+azuracast_enabled=$(iiab_var_value azuracast_enabled)
+azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)100
+azuracast_https_port=$(iiab_var_value azuracast_https_port)
+azuracast_http_port=$(iiab_var_value azuracast_http_port)
 calibre_port=$(iiab_var_value calibre_port)
 calibreweb_port=$(iiab_var_value calibreweb_port)
 cups_port=$(iiab_var_value cups_port)
@@ -435,6 +504,7 @@ if [ "$wan" != "none" ] && [ "$found" != "" ] && [ "$lan" != "none" ] && is_true
 fi
 
 do_nat
+do_docker_user
 
 wanted="Default: deny (incoming), allow (outgoing), reject (routed)"
 active=$(ufw status verbose | grep Default || true)
@@ -457,6 +527,13 @@ done
 while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
     $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
 done
+# Flush DOCKER-USER before ufw reload so rules in after.rules do not duplicate
+if $IPTABLES -S DOCKER-USER >/dev/null 2>&1; then
+    $IPTABLES -F DOCKER-USER
+fi
+if $IP6TABLES -S DOCKER-USER >/dev/null 2>&1; then
+    $IP6TABLES -F DOCKER-USER
+fi
 if ! is_ufw_enabled; then
     # and enable
     ufw --force enable
