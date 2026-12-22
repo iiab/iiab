@@ -84,27 +84,16 @@
   #args:
   #  creates: "{{ nextcloud_root_dir }}/SOME_FILE"    # /library/www/nextcloud/SOME_FILE
 
-- name: Collect the Nextcloud install wizard output, without stack-trace lines
-  set_fact:
-    nextcloud_wizard_lines: "{{ (nextcloud_wizard.stdout_lines | default([]) + nextcloud_wizard.stderr_lines | default([]) + [nextcloud_wizard.msg | default('')])
-      | reject('search', '^(Trace: )?#[0-9]+ ') | list }}"
-  when: nextcloud_wizard.rc | default(0) != 0
-
-- name: Drop wizard output lines that contain a short password (too short to redact without mangling the text)
-  set_fact:
-    nextcloud_wizard_lines: "{{ nextcloud_wizard_lines | reject('search', item | regex_escape) | list }}"
-  loop: "{{ [nextcloud_dbpassword, nextcloud_admin_password] | map('string') | list }}"
-  when: nextcloud_wizard.rc | default(0) != 0 and item | length > 0 and item | length < 4
-
-- name: Redact the Nextcloud database and admin passwords from wizard output
-  set_fact:
-    nextcloud_wizard_lines: "{{ nextcloud_wizard_lines | map('replace', item, '[REDACTED]') | list }}"
-  loop: "{{ [nextcloud_dbpassword, nextcloud_admin_password] | map('string') | list }}"
-  when: nextcloud_wizard.rc | default(0) != 0 and item | length >= 4
-
+# Redact in 1 task without a loop, as Ansible prints each loop item (i.e. the passwords!)
 - name: Show why the Nextcloud install wizard failed, if it did (IF NEC, CONSIDER 'sudo mysql' THEN 'DROP DATABASE {{ nextcloud_dbname }};' THEN RERUN THIS)
   fail:
-    msg: "{{ nextcloud_wizard_lines | select | list }}"
+    msg: "{{ (nextcloud_wizard.stdout_lines | default([]) + nextcloud_wizard.stderr_lines | default([]) + [nextcloud_wizard.msg | default('')])
+      | reject('search', '^(Trace: )?#[0-9]+ ')
+      | map('regex_replace', nextcloud_secrets_regex, '[REDACTED]')
+      | select | list }}"
+  vars:
+    # Reverse sort puts the longer password first, if one begins with the other. '(?!)' matches nothing, if both are empty.
+    nextcloud_secrets_regex: "{{ [nextcloud_dbpassword, nextcloud_admin_password] | map('string') | select | sort(reverse=true) | map('regex_escape') | join('|') | default('(?!)', true) }}"
   when: nextcloud_wizard.rc | default(0) != 0
 
 
