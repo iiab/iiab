@@ -43,9 +43,11 @@ IP6TABLES="/sbin/ip6tables -w 5"
 BEFORE_RULES="/etc/ufw/before.rules"
 AFTER_RULES="/etc/ufw/after.rules"
 AFTER6_RULES="/etc/ufw/after6.rules"
+BEFORE6_RULES="/etc/ufw/before6.rules"
 # Build dynamic NAT rules for /etc/ufw/before.rules
 NAT_PRE=""
 NAT_POST=""
+FWD6_RULES=""
 
 # Find the devices with a default route
 get_wan_devs() {
@@ -189,10 +191,12 @@ do_wan() {
         # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
         # explicitly so clients fail fast instead of retrying (captive portal).
         if is_true "$iiab_gateway_enabled" && is_true "$gw_block_https"; then
-            # covers both but there is an AI dispute over policy handling
+            # covers both but there is an AI dispute over policy handling for IPv4
             #ufw route reject in on "$lan" out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
             ufw route reject in on "$lan" from {{ iiab_lan_network }} out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
-            ufw route reject in on "$lan" from ::/0 out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            ufw route reject in on "$lan" from any out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            # Fast-fail external IPv6 HTTPS (443) with TCP RST
+            FWD6_RULES="${FWD6_RULES}-A ufw6-before-forward -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
         fi
 
         # Typically False, to keep client machines (e.g. students) off the Internet
@@ -202,10 +206,12 @@ do_wan() {
         else
             # ufw's default 'reject routed' sends ICMP, not a TCP reset.  Reject HTTPS
             # explicitly so clients fail fast instead of retrying (captive portal).
-            # covers both but there is an AI dispute over policy handling
+            # covers both but there is an AI dispute over policy handling for IPv4
             #ufw route reject in on "$lan" out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
             ufw route reject in on "$lan" from {{ iiab_lan_network }} out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
-            ufw route reject in on "$lan" from ::/0 out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            ufw route reject in on "$lan" from any out on "$target_wan" to any port 443 proto tcp comment 'iiab-gen-iptables'
+            # Fast-fail external IPv6 HTTPS (443)
+            FWD6_RULES="${FWD6_RULES}-A ufw6-before-forward -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
         fi
     fi
 }
@@ -229,6 +235,25 @@ do_nat() {
         echo "COMMIT"
         echo "# END IIAB NAT"
     } >> "$BEFORE_RULES"
+}
+
+do_filter6() {
+    # Strip any previous IIAB IPv6 block from /etc/ufw/before6.rules
+    sed -i '/^# BEGIN IIAB6$/,/^# END IIAB6$/d' "$BEFORE6_RULES"
+
+    [ -z "$FWD6_RULES" ] && return 0
+
+    # Inject the updated *filter block
+    {
+        echo "# BEGIN IIAB6"
+        echo "*filter"
+        echo ":ufw6-before-forward - [0:0]"
+        echo ":IIAB6-FORWARD - [0:0]"
+        echo "-A ufw6-before-forward -j IIAB6-FORWARD"
+        printf "%b" "$FWD6_RULES"
+        echo "COMMIT"
+        echo "# END IIAB6"
+    } >> "$BEFORE6_RULES"
 }
 
 write_docker_user_rules() {
@@ -460,6 +485,20 @@ fi
 # The redirect requires a LAN: in appliance mode (lan=none) there are no
 # clients to divert, and iptables would reject the rules.
 if [ "$lan" != "none" ] && { ! is_true "$iiab_gateway_enabled" || is_true "$block_DNS"; }; then
+    # Block external DNS-over-TLS (TCP 853) and DNS-over-QUIC (UDP 853)
+    # covers both but there is an AI dispute over policy handling for IPv4
+    #ufw route reject in on "$lan" to any port 853 comment 'iiab-gen-iptables'
+    ufw route reject in on "$lan" from {{ iiab_lan_network }} to any port 853 comment 'iiab-gen-iptables'
+    ufw route reject in on "$lan" from any to any port 853 comment 'iiab-gen-iptables'
+    # Fast-fail external IPv6 HTTPS (443) with TCP RST in offline mode or when gw_block_https is enabled
+    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+    # Fast-fail external IPv6 DNS (53), DoT (TCP 853), and DoQ (UDP 853)
+    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 53 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 53 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
+    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 853 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 853 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
+
+    # Redirect dns requests to dnsmasq
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p udp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
 fi
@@ -504,6 +543,7 @@ if [ "$wan" != "none" ] && [ "$found" != "" ] && [ "$lan" != "none" ] && is_true
 fi
 
 do_nat
+do_filter6
 do_docker_user
 
 wanted="Default: deny (incoming), allow (outgoing), reject (routed)"
@@ -524,9 +564,31 @@ fi
 while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
     $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
 done
+if $IPTABLES -t nat -S IIAB-PREROUTING >/dev/null 2>&1; then
+    $IPTABLES -t nat -F IIAB-PREROUTING
+    $IPTABLES -t nat -X IIAB-PREROUTING
+fi
+
 while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
     $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
 done
+if $IPTABLES -t nat -S IIAB-POSTROUTING >/dev/null 2>&1; then
+    $IPTABLES -t nat -F IIAB-POSTROUTING
+    $IPTABLES -t nat -X IIAB-POSTROUTING
+fi
+
+# Deleting the jump (-D ufw6-before-forward -j IIAB6-FORWARD) prevents duplicate jumps in
+# ufw6-before-forward when ip6tables-restore --noflush re-applies /etc/ufw/before6.rules.
+while $IP6TABLES -C ufw6-before-forward -j IIAB6-FORWARD 2>/dev/null; do
+    $IP6TABLES -D ufw6-before-forward -j IIAB6-FORWARD
+done
+# Flushing the chain (-F IIAB6-FORWARD) clears out old rules inside IIAB6-FORWARD
+# (including when FWD6_RULES becomes empty after switching to open gateway mode).
+if $IP6TABLES -S IIAB6-FORWARD >/dev/null 2>&1; then
+    $IP6TABLES -F IIAB6-FORWARD
+    $IP6TABLES -X IIAB6-FORWARD
+fi
+
 # Flush DOCKER-USER before ufw reload so rules in after.rules do not duplicate
 if $IPTABLES -S DOCKER-USER >/dev/null 2>&1; then
     $IPTABLES -F DOCKER-USER
@@ -534,6 +596,7 @@ fi
 if $IP6TABLES -S DOCKER-USER >/dev/null 2>&1; then
     $IP6TABLES -F DOCKER-USER
 fi
+
 if ! is_ufw_enabled; then
     # and enable
     ufw --force enable
