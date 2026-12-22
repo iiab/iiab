@@ -207,7 +207,7 @@
             let setPMTiles = null
             let PMTilesPromise = new Promise(resolve => {setPMTiles = resolve})
 
-            // These functions should not be changing anything. Constructing new objects instead.
+            // This function should not be changing anything. Constructing new objects instead.
             async function getWorldMapLayers (originalLayers) {
                 const worldPmtilesFiles = await worldMap.pmtilesFiles
                 if (worldPmtilesFiles.vector && worldPmtilesFiles.vector.maxzoom === 6) {
@@ -296,6 +296,75 @@
                 }
             }
 
+            // This function should not be changing anything. Constructing new objects instead.
+            async function getFQRLayers (originalLayers) {
+                const fqrs = await downloadedFQRegions
+                let fqrLayers = [];
+
+                Object.keys(fqrs.regions).forEach(fqrName => {
+                    const region = fqrs.regions[fqrName]
+                    const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
+
+                    // Make an FQR version of each layer
+                    originalLayers.map(originalLayer => {
+                        if (originalLayer.source === DATA_KEYS.S2) {
+                            if (region.pmtilesFiles.satellite) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: region.pmtilesFiles.satellite.sourceId,
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.OSM) {
+                            if (region.pmtilesFiles.vector) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: region.pmtilesFiles.vector.sourceId,
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.HILLSHADE) {
+                            if (region.pmtilesFiles.terrain) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: hillshadeFqrId,
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.NE6) {
+                            // pass, only world map
+                        } else if (originalLayer.id === BACKGROUND_LAYER_ID) {
+                            // pass, only world map (note that we're testing the *layer id* here; there is no source used)
+                        } else {
+                            console.warn(`Unhandled world map layer for ${fqrName}: ${originalLayer}`)
+                        }
+                    })
+                    .filter(Boolean) // We don't always create a layer
+                    .forEach(fqrLayer => {
+                        fqrLayers.push(fqrLayer)
+                    })
+                })
+
+                return fqrLayers
+            }
+
+            async function sortLayers (layers) {
+                // We've copied all of the world layers to FQRs, in the same order. Now it's time to take all of the
+                // satellite layers and move them to the beginning.
+                for (const [index, layer] of layers.entries()) {
+                    layer.__sortOrder = index
+                }
+                layers.sort((a, b) => {
+                    const a_s2maps = a.id.startsWith(DATA_KEYS.S2) || a.id.startsWith(DATA_KEYS.IIABSAT)
+                    const b_s2maps = b.id.startsWith(DATA_KEYS.S2) || b.id.startsWith(DATA_KEYS.IIABSAT)
+                    if (a_s2maps !== b_s2maps) {
+                        return b_s2maps - a_s2maps
+                    } else {
+                        return a.__sortOrder - b.__sortOrder
+                    }
+                })
+            }
+
             // One namespace for all changes
             iiabMapsDotBlackPatch = {
                 getPMTilesClass: async _PMTiles => {
@@ -306,32 +375,13 @@
                     const style = handlerResult && handlerResult.data
                     if (style && style.sources && !style.iiabPatched) {
                         const worldPmtilesFiles = await worldMap.pmtilesFiles
-
-                        const originalLayers = style.layers;
-                        const worldMapLayers = await getWorldMapLayers(originalLayers)
-                        style.layers = [...worldMapLayers]
-
-                        // Grab the sources and layers as they are so we can replicate them in FQRs
-                        worldMapOSMLayerIds = new Set(
-                          worldMapLayers
-                            .filter(l => l.source === DATA_KEYS.OSM)
-                            .map(l => l.id)
-                        )
-                        const activeWorldMapSourceIds = Object.keys(style.sources)
-
                         const fqrs = await downloadedFQRegions
 
-                        // Create FQR sources and layers by copying the same from the world map.
-                        // Order of layers matters. We want the FQR layers to be after the world map layers
-                        // so the FQR shows up on top. We also want all of the FQR layers to be in the same
-                        // order as their world map counterpart so it shows up correctly.
-                        //
-                        // There's one exception though, which is that we want all satellite, world or FQR,
-                        // to be the bottom layers. This is because the world vector may in some cases be
-                        // on top of an FQR satellite in hybrid mode.
+                        const activeWorldMapSourceIds = Object.keys(style.sources)
+
+                        // Create FQR sources by copying the same from the world map.
                         Object.keys(fqrs.regions).forEach(fqrName => {
                             const region = fqrs.regions[fqrName]
-
                             const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
 
                             // For each currently active world map source, make a corresponding FQR source
@@ -370,66 +420,12 @@
                                     console.warn(`Unhandled world map source for ${fqrName}: ${worldSourceId}`)
                                 }
                             })
-
-                            // Make an FQR version of each layer
-                            originalLayers.map(worldLayer => {
-                                if (worldLayer.source === DATA_KEYS.S2) {
-                                    if (region.pmtilesFiles.satellite) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: region.pmtilesFiles.satellite.sourceId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.OSM) {
-                                    if (region.pmtilesFiles.vector) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: region.pmtilesFiles.vector.sourceId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.HILLSHADE) {
-                                    if (region.pmtilesFiles.terrain) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: hillshadeFqrId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.NE6) {
-                                    // pass, only world map
-                                } else if (worldLayer.id === BACKGROUND_LAYER_ID) {
-                                    // pass, only world map (note that we're testing the *layer id* here; there is no source used)
-                                } else {
-                                    console.warn(`Unhandled world map layer for ${fqrName}: ${worldLayer}`)
-                                }
-                            })
-                            .filter(Boolean) // In case we fail to create some layers, we don't want to break everything.
-                            .forEach(fqrLayer => {
-                                style.layers.push(fqrLayer)
-                            })
-
-                        })
-
-                        // We've copied all of the world layers to FQRs, in the same order. Now it's time to take all of the
-                        // satellite layers and move them to the beginning.
-                        for (const [index, layer] of style.layers.entries()) {
-                            layer.__sortOrder = index
-                        }
-                        style.layers.sort((a, b) => {
-                            const a_s2maps = a.id.startsWith(DATA_KEYS.S2) || a.id.startsWith(DATA_KEYS.IIABSAT)
-                            const b_s2maps = b.id.startsWith(DATA_KEYS.S2) || b.id.startsWith(DATA_KEYS.IIABSAT)
-                            if (a_s2maps !== b_s2maps) {
-                                return b_s2maps - a_s2maps
-                            } else {
-                                return a.__sortOrder - b.__sortOrder
-                            }
                         })
 
                         // For each currently active world map source, set the maxzoom and url for the
                         // worldPmtilesFile that we detected (if it exists) rather than what maps.black
-                        // expects.
+                        // expects. (Note that if `worldMap.pmtilesFilesCorrected` later returns with
+                        // an adjustment to the zoom level, this whole thing will run again).
                         //
                         // `style.sources[DATA_KEYS.TERRARIUM]` and `style.sources[DATA_KEYS.HILLSHADE`]
                         // refer to the same object so we only have to set it once.
@@ -450,6 +446,27 @@
                                 style.sources[dataKey].maxzoom = worldPmtilesFile.maxzoom
                             }
                         })
+
+                        // Create FQR layers by copying the same from the world map.
+                        // Order of layers matters. We want the FQR layers to be after the world map layers
+                        // so the FQR shows up on top. We also want all of the FQR layers to be in the same
+                        // order as their world map counterpart so it shows up correctly.
+                        //
+                        // There's one exception though, which is that we want all satellite, world or FQR,
+                        // to be the bottom layers. This is because the world vector may in some cases be
+                        // on top of an FQR satellite in hybrid mode.
+                        const originalLayers = style.layers
+                        const worldMapLayers = await getWorldMapLayers(originalLayers)
+                        const newLayers = [...worldMapLayers, ...await getFQRLayers(originalLayers)]
+                        sortLayers(newLayers)
+                        style.layers = newLayers
+
+                        // Grab the sources and layers as they are so we can replicate them in FQRs
+                        worldMapOSMLayerIds = new Set(
+                          worldMapLayers
+                            .filter(l => l.source === DATA_KEYS.OSM)
+                            .map(l => l.id)
+                        )
 
                         // NOTE: This handler needs to run every time the style changes, so this flag has to
                         // be set per-`style`, not as a one-time global variable.
@@ -2241,7 +2258,7 @@
                         // After FQRs are loaded, show the button if there are errors
 
                         // In the future we may want to rebuild this every time we add a new alert but this will be fine so
-                        // long as we add the data warninsg within these two parts of the code:
+                        // long as we add the data warnings within these two parts of the code:
                         await downloadedFQRegions
                         await worldMap.pmtilesFilesCorrected
 
