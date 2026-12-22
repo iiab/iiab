@@ -8,10 +8,30 @@
 # https://docs.ansible.com/ansible/latest/collections/ansible/builtin/varnames_lookup.html
 # https://docs.ansible.com/ansible/latest/collections/ansible/builtin/vars_lookup.html
 
-- name: 'DISALLOW "XYZ_install: False" WHEN "XYZ_installed is defined" IN /etc/iiab/iiab_state.yml ...for up-to-{{ vars_checklist | length }} var pairs'
+- name: Find APP_installed vars defined in /etc/iiab/iiab_state.yml, excluding auto-installed dependencies
+  set_fact:
+    iiab_validate_installed_apps: >-
+      {{
+        query('varnames', '^(' + (vars_checklist | reject('in', ['mysql', 'postgresql', 'mongodb', 'nodejs']) | join('|')) + ')_installed$')
+        | map('regex_replace', '_installed$', '')
+        | list
+      }}
+
+- name: Find APP_install False conflicts with APP_installed defined
+  set_fact:
+    iiab_validate_install_installed_conflicts: >-
+      {{
+        iiab_validate_installed_apps
+        | zip(query('vars', *(iiab_validate_installed_apps | map('regex_replace', '$', '_install') | list)))
+        | rejectattr('1')
+        | map('first')
+        | list
+      }}
+
+- name: DISALLOW "APP_install False" WHEN "APP_installed is defined" IN /etc/iiab/iiab_state.yml
   assert:
-    that: "lookup('vars', item + '_install') or lookup('varnames', '^' + item + '_installed$') | length == 0"
-    fail_msg: "DISALLOWED: '{{ item }}_install: False' (e.g. in /etc/iiab/local_vars.yml) WHEN '{{ item }}_installed' is defined (e.g. in /etc/iiab/iiab_state.yml) -- IIAB DOES NOT SUPPORT UNINSTALLS -- please verify those 2 files especially, and other places variables are defined?"
-    quiet: yes
-  when: item != 'mysql' and item != 'postgresql' and item != 'mongodb' and item != 'nodejs'    # Exclude auto-installed dependencies
-  loop: "{{ vars_checklist }}"
+    that:
+      - iiab_validate_install_installed_conflicts | length == 0
+    fail_msg: "DISALLOWED: {{ iiab_validate_install_installed_conflicts | length }} app(s) have '<app>_install: False' (e.g. in /etc/iiab/local_vars.yml) while '<app>_installed' is defined (e.g. in /etc/iiab/iiab_state.yml): {{ iiab_validate_install_installed_conflicts | join(', ') }}. IIAB DOES NOT SUPPORT UNINSTALLS -- please verify those 2 files especially, and other places variables are defined?"
+    success_msg: "OK: no '<app>_install: False' vars contradict a defined '<app>_installed' var."
+    quiet: no
