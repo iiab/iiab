@@ -39,13 +39,13 @@
 #     insertafter: '^\$CONFIG = array \('
 #     line: "  'datadirectory' => '{{ nextcloud_data_dir }}',"
 
-- name: "Run 'php {{ nextcloud_root_dir }}/occ status --output=json' to determine if Nextcloud is installed (causing INSTALL WIZARD TO FAIL in the next step)"
-  shell: php {{ nextcloud_root_dir }}/occ status --no-warnings --output=json
+- name: "Run 'php {{ nextcloud_root_dir }}/occ status --output=json' to determine if Nextcloud is installed (if so, the INSTALL WIZARD below is skipped)"
+  shell: php {{ nextcloud_root_dir }}/occ status --output=json
   become: yes
   become_user: "{{ apache_user }}"
   register: returned
   changed_when: false
-  failed_when: returned.rc != 0 or '"installed"' not in returned.stdout
+  failed_when: returned.rc != 0 or '"installed"' not in (returned.stdout_lines | last | default(''))
 
 # 3 of 3: NEW WAY IN 2020... use --data-dir "{{ nextcloud_data_dir }}"
 # https://docs.nextcloud.com/server/latest/admin_manual/installation/command_line_installation.html
@@ -60,24 +60,37 @@
 #   maintenance:repair
 #   maintenance:theme:update
 #   maintenance:update:htaccess
-- name: Run Nextcloud initial install wizard, seeding data dir {{ nextcloud_data_dir }} (IF THIS FAILS, CONSIDER 'sudo mysql' THEN 'DROP DATABASE {{ nextcloud_dbname }};' THEN RERUN THIS)
-  shell: >
-    cd {{ nextcloud_root_dir }};
-    php occ maintenance:install
-    --database "mysql"
-    --database-name "{{ nextcloud_dbname }}"
-    --database-user "{{ nextcloud_dbuser }}"
-    --database-pass "{{ nextcloud_dbpassword }}"
-    --admin-user "{{ nextcloud_admin_user }}"
-    --admin-pass "{{ nextcloud_admin_password }}"
-    --data-dir "{{ nextcloud_data_dir }}"
+- name: Run Nextcloud initial install wizard, seeding data dir {{ nextcloud_data_dir }}
+  command:
+    chdir: "{{ nextcloud_root_dir }}"
+    argv:
+      - php
+      - occ
+      - maintenance:install
+      - --database=mysql
+      - --database-name={{ nextcloud_dbname }}
+      - --database-user={{ nextcloud_dbuser }}
+      - --database-pass={{ nextcloud_dbpassword }}
+      - --admin-user={{ nextcloud_admin_user }}
+      - --admin-pass={{ nextcloud_admin_password }}
+      - --data-dir={{ nextcloud_data_dir }}
   become: yes
   become_user: "{{ apache_user }}"
-  no_log: true
+  no_log: true    # Hides both passwords; the next task reports any error
+  register: nextcloud_wizard
+  failed_when: false
   when: not (returned.stdout_lines | last | from_json).installed    # and nextcloud_enabled
   #when: nextcloud_installed is undefined
   #args:
   #  creates: "{{ nextcloud_root_dir }}/SOME_FILE"    # /library/www/nextcloud/SOME_FILE
+
+- name: Show why the Nextcloud install wizard failed, if it did (IF NEC, CONSIDER 'sudo mysql' THEN 'DROP DATABASE {{ nextcloud_dbname }};' THEN RERUN THIS)
+  fail:
+    msg: "{{ (nextcloud_wizard.stdout_lines | default([]) + nextcloud_wizard.stderr_lines | default([]) + [nextcloud_wizard.msg | default('')])
+      | reject('search', '^(Trace: )?#[0-9]+ ')
+      | map('replace', nextcloud_dbpassword | string, '[REDACTED]')
+      | map('replace', nextcloud_admin_password | string, '[REDACTED]') | select | list }}"
+  when: nextcloud_wizard.rc | default(0) != 0
 
 
 # https://docs.nextcloud.com/server/latest/admin_manual/installation/source_installation.html#php-fpm-configuration-notes
