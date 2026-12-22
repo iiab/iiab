@@ -425,41 +425,45 @@ if [ "$lan" != "none" ]; then
     #fi
     # Don't forward from the outside to the inside
     #$IPTABLES -A IIAB-FORWARD -i $wan -o $lan -j DROP
-fi
 
-# Redirect client DNS to the IIAB's dnsmasq.
-# This is a DNAT, not a block: the client still believes it asked its own
-# resolver (e.g. 8.8.8.8) and conntrack rewrites the reply's source
-# accordingly, so the client accepts the answer.
-#
-# In offline/captive-portal mode (iiab_gateway_enabled: False), the
-# redirect is always enabled so that clients using their own DNS (e.g. 8.8.8.8)
-# still resolve the portal probe hostnames via dnsmasq and are diverted to
-# the splash page. Users cannot disable it in that mode.
-#
-# In online/gateway mode (iiab_gateway_enabled is True), clients have full
-# Internet access through the IIAB. Redirecting DNS is unnecessary for the
-# portal (which is not active), but it can be enabled on demand by setting
-# block_DNS: True in /etc/iiab/local_vars.yml to force all client DNS through
-# the IIAB's dnsmasq (e.g. for DNS filtering).
-#
-# The redirect requires a LAN: in appliance mode (lan=none) there are no
-# clients to divert, and iptables would reject the rules.
-if [ "$lan" != "none" ] && { ! is_true "$iiab_gateway_enabled" || is_true "$block_DNS"; }; then
-    # Block external DNS-over-TLS (TCP 853) and DNS-over-QUIC (UDP 853)
-    ufw route reject in on "$lan" from any to any port 853 comment 'iiab-gen-iptables'
-    # Fast-fail external IPv6 DNS (53), DoT (TCP 853), and DoQ (UDP 853)
-    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 53 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
-    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 53 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
-    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 853 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
-    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 853 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
+    # Redirect client DNS to the IIAB's dnsmasq.
+    # This is a DNAT, not a block: the client still believes it asked its own
+    # resolver (e.g. 8.8.8.8) and conntrack rewrites the reply's source
+    # accordingly, so the client accepts the answer.
+    #
+    # In offline/captive-portal mode (iiab_gateway_enabled: False), the
+    # redirect is always enabled so that clients using their own DNS (e.g. 8.8.8.8)
+    # still resolve the portal probe hostnames via dnsmasq and are diverted to
+    # the splash page. Users cannot disable it in that mode.
+    #
+    # In online/gateway mode (iiab_gateway_enabled is True), clients have full
+    # Internet access through the IIAB. Redirecting DNS is unnecessary for the
+    # portal (which is not active), but it can be enabled on demand by setting
+    # block_DNS: True in /etc/iiab/local_vars.yml to force all client DNS through
+    # the IIAB's dnsmasq (e.g. for DNS filtering).
+    #
+    # The redirect requires a LAN: in appliance mode (lan=none) there are no
+    # clients to divert, and iptables would reject the rules.
+    if ! is_true "$iiab_gateway_enabled" || is_true "$block_DNS"; then
+        # Block external DNS-over-TLS (TCP 853) and DNS-over-QUIC (UDP 853)
+        ufw route reject in on "$lan" from any to any port 853 comment 'iiab-gen-iptables'
+        # Fast-fail external IPv6 DNS (53), DoT (TCP 853), and DoQ (UDP 853)
+        FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 53 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+        FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 53 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
+        FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 853 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+        FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p udp --dport 853 ! -d fe80::/10 -j REJECT --reject-with icmp6-port-unreachable\n"
 
-    # Redirect dns requests to dnsmasq
-    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
-    NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p udp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
-fi
-if { ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; }; then
-    FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+        # Redirect dns requests to dnsmasq
+        NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
+        NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p udp --dport 53 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:53\n"
+    fi
+    if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
+        FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
+    fi
+    if is_true "$iiab_gateway_enabled"; then
+        # Delete IPv4 NAT/forwarded flows originating from the LAN subnet
+        conntrack -D -s "$lan_ip/$lan_netmask" >/dev/null 2>&1 || true
+    fi
 fi
 
 # While the portal is active (captiveportal_enabled and IIAB is NOT providing
