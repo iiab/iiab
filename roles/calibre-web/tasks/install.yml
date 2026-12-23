@@ -229,9 +229,9 @@
     state: touch
   when: is_proot
 
-- name: Does /library/calibre-web/metadata.db exist?
+- name: Does {{ calibreweb_home }}/metadata.db exist?
   stat:
-    path: /library/calibre-web/metadata.db
+    path: "{{ calibreweb_home }}/metadata.db"
   register: metadatadb
 
 - name: Provision/Copy both default metadata files (metadata.db, metadata_db_prefs_backup.json) into {{ calibreweb_home }} IF metadata.db did not exist
@@ -246,19 +246,39 @@
     - roles/calibre-web/files/metadata_db_prefs_backup.json
   when: not metadatadb.stat.exists
 
-- name: Does /library/calibre-web/config/app.db exist?
+- name: Does {{ calibreweb_config }}/{{ calibreweb_settings_database }} exist?
   stat:
-    path: /library/calibre-web/config/app.db
+    path: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
   register: appdb
 
-- name: Provision/Copy default admin settings to {{ calibreweb_config }}/app.db IF it did not exist
+- name: Provision/Copy default admin settings to {{ calibreweb_config }}/{{ calibreweb_settings_database }} IF it did not exist
   copy:
     src: roles/calibre-web/files/app.db
-    dest: "{{ calibreweb_config }}"    # /library/calibre-web/config
+    dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
     owner: "{{ calibreweb_user }}"     # root
     group: "{{ apache_user }}"         # www-data on debuntu
     backup: yes
   when: not appdb.stat.exists
+
+# The shipped app.db says config_calibre_dir=/library/calibre-web. Point it at
+# calibreweb_home so Calibre-Web serves books from the configured location.
+- name: Set config_calibre_dir in newly provisioned app.db to {{ calibreweb_home }}
+  command:
+    argv:
+      - python3
+      - -c
+      - "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('UPDATE settings SET config_calibre_dir = ?', (sys.argv[2],)); c.commit()"
+      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+      - "{{ calibreweb_home }}"
+  when: not appdb.stat.exists
+
+# Keep the proot (pdsm) wrapper's settings DB path in sync with calibreweb_config
+- name: Point the pdsm Calibre-Web wrapper at {{ calibreweb_config }}/{{ calibreweb_settings_database }} (proot)
+  lineinfile:
+    path: /usr/local/pdsm/services-available/calibre-web
+    regexp: '^APP_DB_PATH='
+    line: 'APP_DB_PATH="{{ calibreweb_config }}/{{ calibreweb_settings_database }}"'
+  when: is_proot
 
 
 # RECORD Calibre-Web AS INSTALLED
