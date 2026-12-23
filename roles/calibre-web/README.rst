@@ -176,6 +176,9 @@ use the older/manual approach, you would need to run, as root::
   cd /opt/iiab/iiab
   ./runrole --reinstall calibre-web
 
+(That keeps the installed version of ``library``, which downloads the videos.
+``iiab-update`` upgrades it too, and so does ``iiab-update -f``.)
+
 Or, if there's a need to try updating Calibre-Web's code alone::
 
   cd /usr/local/calibre-web-py3

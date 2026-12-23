@@ -11,7 +11,7 @@
                 margin: 0px;
                 padding: 0px;
 
-                /* This preventns scrollbars if content overflows. It also has the side effect of
+                /* This prevents scrollbars if content overflows. It also has the side effect of
                    disabling "swipe down to reload" on mobile browsers. Maybe that's for the best
                    for users actually, even though it's annoying as a developer. This will be
                    especially useful when we switch to one finger scroll. */
@@ -37,59 +37,112 @@
             const STYLE_SATELLITE = "satellite"
             const STYLE_HYBRID = "hybrid"
 
-            const VECTOR_TYPE_OSM = "osm"
-            const VECTOR_TYPE_NATURAL_EARTH = "nat"
+            const VALID_STYLES = [
+              STYLE_NATURAL,
+              STYLE_POLITICAL,
+              STYLE_SATELLITE,
+              STYLE_HYBRID,
+            ]
+
+            const noUndefinedKeys = obj => new Proxy(obj, {
+                // One point of these constants is to avoid mistakes, so let's
+                // make it throw an error if we access a nonexistent property.
+                get(target, property) {
+                    if (!(property in target)) throw new Error(`Invalid data key: ${property}`)
+                    return target[property]
+                }
+            })
+
+            // Appropriating maps.black's term, "dataKey", to refer to these identifiers and
+            // substrings that show up in various places. They are used to identify a file or a source.
+            //
+            // There's not a 1-1 (or even a clean 1-many) relationship between these things (HILLSHADE
+            // is a source but not a file. IIABSAT is a valid source file but not a valid world source
+            // ID. We could fix this last part but it would require hacking maps.black some more.) All
+            // the same, there is an overarching theme that is implied by these names so let's initially
+            // define them here.
+            const DATA_KEYS = noUndefinedKeys({
+              OSM: "openstreetmap-openmaptiles",
+              TERRARIUM: "terrarium",
+              HILLSHADE: "hillshade",
+              NE: "naturalearth-openmaptiles",
+              NE6: "naturalearth6-NE2_HR_SR_W_DR-WEBP",
+              S2: "s2maps-sentinel2-2023",
+              IIABSAT: 'iiab-sentinel2',
+            })
+
+            // Which data keys are used for world map file name segments,
+            // which the implementer can configure (other than CI and testing)?
+            const WORLD_FILE_CONFIGURABLE_DATA_KEYS = new Set([
+              DATA_KEYS.OSM,
+              DATA_KEYS.NE,
+              DATA_KEYS.TERRARIUM,
+              DATA_KEYS.S2,
+              DATA_KEYS.IIABSAT,
+            ])
+
+            // Which data keys are used for world map file name segments,
+            // which only CI and testing are meant to configure?
+            const WORLD_FILE_NONCONFIGURABLE_DATA_KEYS = new Set([
+              DATA_KEYS.NE6,
+            ])
+
+            // Which data keys are used for actual world map source IDs?
+            const WORLD_SOURCE_DATA_KEYS = new Set([
+              DATA_KEYS.OSM,
+              DATA_KEYS.TERRARIUM,
+              DATA_KEYS.S2,
+              DATA_KEYS.NE6,
+
+              // The only one not based on a dataKey from a file
+              DATA_KEYS.HILLSHADE,
+            ])
+
+            // Which data keys are used for FQR file name segments?
+            const FQR_FILE_DATA_KEYS = new Set([
+              DATA_KEYS.OSM,
+              DATA_KEYS.TERRARIUM,
+              DATA_KEYS.S2,
+              DATA_KEYS.IIABSAT,
+            ])
+
+            const FQR_SOURCE_DATA_KEYS = new Set([
+              DATA_KEYS.OSM,
+              DATA_KEYS.TERRARIUM,
+              DATA_KEYS.S2,
+              DATA_KEYS.IIABSAT,
+
+              // The only one not based on a dataKey from a file
+              DATA_KEYS.HILLSHADE,
+            ])
+
+            // Since we have multiple dataKeys that perform the same function
+            // (ex: IIAB Satellite and s2maps), and since have no reason to use
+            // both at the same time in the same region or world map, for
+            // convenience we will organize region pmtiles files by "category"
+            const DATA_KEY_CATEGORIES = noUndefinedKeys({
+              SATELLITE: "satellite",
+              VECTOR: "vector",
+              TERRAIN: "terrain",
+            })
+
+            const CATEGORY_FOR_DATA_KEY = {
+              [DATA_KEYS.IIABSAT]: DATA_KEY_CATEGORIES.SATELLITE,
+              [DATA_KEYS.S2]: DATA_KEY_CATEGORIES.SATELLITE,
+              [DATA_KEYS.OSM]: DATA_KEY_CATEGORIES.VECTOR,
+              [DATA_KEYS.NE]: DATA_KEY_CATEGORIES.VECTOR,
+              [DATA_KEYS.TERRARIUM]: DATA_KEY_CATEGORIES.TERRAIN,
+            }
+
+            const BACKGROUND_LAYER_ID = "background";
+            const TERRARIUM_NONE_PMTILES = "terrarium-none.pmtiles"
 
             /****************
              *    configs   *
              ****************/
 
-            const WORLD_MAP_VECTOR_MAX_ZOOM = (num => {
-                if (Number.isNaN(num)) {
-                    // Use a default that is hopefully always available.
-                    // We hope they notice and report the bug if it ever comes here!
-                    console.warn("Unexpected value for maps_vector_quality")
-                    return 1
-                }
-                return num
-            })(Number(
-                // "osm-z11" -> "11", "nat-z8" -> "8", "somethingelse" -> undefined, etc
-                "{{ maps_vector_quality }}".split("-z")[1]
-            ))
-            // VECTOR_TYPE_OSM or VECTOR_TYPE_NATURAL_EARTH
-            const WORLD_MAP_VECTOR_TYPE = "{{ maps_vector_quality }}".split("-z")[0]
-
-            const WORLD_MAP_SATELLITE_MAX_ZOOM = (num => {
-                if (Number.isNaN(num)) {
-                    if ("{{ maps_satellite_zoom }}" === "none") {
-                        return null
-                    }
-
-                    // Use a default that is hopefully always available.
-                    // We hope they notice and report the bug if it ever comes here!
-                    console.warn("Unexpected value for maps_satellite_zoom")
-                    return 7
-                }
-                return num
-            })(Number("{{ maps_satellite_zoom }}"))
-
-            const WORLD_MAP_TERRAIN_MAX_ZOOM = (num => {
-                if (Number.isNaN(num)) {
-                    if ("{{ maps_terrain_zoom }}" === "none") {
-                        return null
-                    }
-
-                    // Use a default that we can live with. We hope they notice and
-                    // report the bug if it ever comes here!
-                    console.warn("Unexpected value for maps_terrain_zoom")
-                    return null
-                }
-                return num
-            })(Number("{{ maps_terrain_zoom }}"))
-
             const MAP_SEARCH_ENGINE = "{{ maps_search_engine }}"
             const REGION_DOWNLOADER_ENABLED = "{{ maps_region_downloader }}" === "True"
-
         </script>
         <script type="module">
             import { AddressTextualIndex } from "./{{ maps_static_search_dir }}/static_search.js"
@@ -98,7 +151,7 @@
                 window.staticSearch = {
                     init: async function () {
                         await until(() => (mb && mb.map))
-                        const searchDb = activeFQRegionName || "world-map"
+                        const searchDb = "world-map"
                         window.staticSearch.engine = new AddressTextualIndex({
                             map: mb.map,
                             baseURL: `{{ maps_static_search_dir }}/${searchDb}`,
@@ -122,344 +175,203 @@
 
         <script src="maps.black-component.js" type="module"></script>
         <script>
+            // MapLibre sources have IDs and URLs. For FQRs we use the ID to generate the URL,
+            // which is why it looks sort of like a URL path.
+            // Make sure this matches get_extract_dir and get_new_extract_paths in tile-extract.py
+            const makeFqrSourceId = (fqrName, dataKey) => `iiab-fqr:${fqrName}.${dataKey}`
+            const makeFqrLayerId = (fqrName, worldLayerId) => `iiab-fqr:${fqrName}.${worldLayerId}`
+
             // we want style choice to survive the map reset that happens when a maps.black
             // feature or style changes, so we rely on this instead of the select tag value
             let mapStyleChoice
-
-            // Currently active full quality region.
-            // activeFQRegionName = "" means no region selected.
-            // Initial value set in readHash().
-            let activeFQRegionName
+            // keep track of which layer ids refer to OSM layers. At some points we want to
+            // show or hide them.
+            let worldMapOSMLayers = new Set()
 
             // set immediately after the tag is defined
             let mb = null
             let shouldSetDefaultView = false
 
+            // We could add this stuff to `downloadedFQRegions` instead. It will require
+            // reworking how that object is constructed so I'll put it off.
+            const dataFileAlerts = {}
+            const newDataFileAlert = dfAlert => {
+                // FQR names cannot have spaces so "World Map" should be distinct.
+                const regionName = dfAlert.fqrName || "World Map"
+                if (!(regionName in dataFileAlerts)) {
+                    dataFileAlerts[regionName] = []
+                }
+                dataFileAlerts[regionName].push(dfAlert)
+            }
+
+            let setPMTiles = null
+            let PMTilesPromise = new Promise(resolve => {setPMTiles = resolve})
+
             // One namespace for all changes
             iiabMapsDotBlackPatch = {
-                patchResource: handlerResult => {
+                getPMTilesClass: async _PMTiles => {
+                    // https://www.npmjs.com/package/pmtiles
+                    setPMTiles(_PMTiles)
+                },
+                patchResource: async handlerResult => {
                     const style = handlerResult && handlerResult.data
                     if (style && style.sources && !style.iiabPatched) {
-                        // set max zooms of world maps
-                        const updateSource = (field, maxzoom) => {
-                            if (style.sources[field]) {
-                                style.sources[field].maxzoom = maxzoom
-                                style.sources[field].url = iiabMapsDotBlackPatch.getPmtilesName(field, style.sources[field].url)
+                        const fqrs = await downloadedFQRegions
+
+                        // Grab the sources and layers as they are so we can replicate them in FQRs
+                        const worldMapLayers = [...style.layers]
+                        worldMapOSMLayers = new Set()
+                        const activeWorldMapSourceIds = Object.keys(style.sources)
+                        worldPmtilesFiles = await worldMap.pmtilesFiles
+
+                        // Create FQR sources and layers by copying the same from the world map.
+                        // Order of layers matters. We want the FQR layers to be after the world map layers
+                        // so the FQR shows up on top. We also want all of the FQR layers to be in the same
+                        // order as their world map counterpart so it shows up correctly.
+                        //
+                        // There's one exception though, which is that we want all satellite, world or FQR,
+                        // to be the bottom layers. This is because the world vector may in some cases be
+                        // on top of an FQR satellite in hybrid mode.
+                        Object.keys(fqrs.regions).forEach(fqrName => {
+                            const region = fqrs.regions[fqrName]
+
+                            const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
+
+                            // For each currently active world map source, make a corresponding FQR source
+                            activeWorldMapSourceIds.forEach(dataKey => {
+                                // If there's no category it's not a dataKey that we need to copy
+                                const category = CATEGORY_FOR_DATA_KEY[dataKey]
+                                if (!category) return
+
+                                // If there's no fqrPmtilesFile for this category, there's nothing to copy
+                                const fqrPmtilesFile = region.pmtilesFiles[category]
+                                if (!fqrPmtilesFile) return
+
+                                // FRQs should handle zoom levels just after the world map stops handling it.
+                                // If there's no world map, FQR should handle all zoom levels.
+                                const worldPmtilesFile = worldPmtilesFiles[category]
+                                const minzoom = worldPmtilesFile ? (worldPmtilesFile.maxzoom + 1) : 0
+
+                                // Copy the source, but with our new url, bounds, and minzoom
+                                style.sources[fqrPmtilesFile.sourceId] = {
+                                    ...style.sources[dataKey],
+                                    url: pmtilesUrl(fqrPmtilesFile.url),
+                                    bounds: region.render_bounds,
+                                    minzoom,
+                                }
+                            })
+
+                            // For world map, Hillshade isn't a copy of the struct, it's another pointer to the
+                            // same struct. So, we'll do the same for FQRs.
+                            if (region.pmtilesFiles.terrain && activeWorldMapSourceIds.includes(DATA_KEYS.HILLSHADE)) {
+                                style.sources[hillshadeFqrId] = style.sources[region.pmtilesFiles.terrain.sourceId]
                             }
+
+                            // In case of updating maps.black or something, make sure we didn't miss any new sources.
+                            activeWorldMapSourceIds.forEach(worldSourceId => {
+                                if (!WORLD_SOURCE_DATA_KEYS.has(worldSourceId)) {
+                                    console.warn(`Unhandled world map source for ${fqrName}: ${worldSourceId}`)
+                                }
+                            })
+
+                            // Make an FQR version of each layer
+                            worldMapLayers.map(worldLayer => {
+                                if (worldLayer.source === DATA_KEYS.S2) {
+                                    if (region.pmtilesFiles.satellite) {
+                                        return {
+                                          ...worldLayer,
+                                          id: makeFqrLayerId(fqrName, worldLayer.id),
+                                          source: region.pmtilesFiles.satellite.sourceId,
+                                        }
+                                    }
+                                } else if (worldLayer.source === DATA_KEYS.OSM) {
+                                    // This is unrelated to copying FQR layers. It could be in a different loop.
+                                    worldMapOSMLayers.add(worldLayer.id)
+
+                                    if (region.pmtilesFiles.vector) {
+                                        return {
+                                          ...worldLayer,
+                                          id: makeFqrLayerId(fqrName, worldLayer.id),
+                                          source: region.pmtilesFiles.vector.sourceId,
+                                        }
+                                    }
+                                } else if (worldLayer.source === DATA_KEYS.HILLSHADE) {
+                                    if (region.pmtilesFiles.terrain) {
+                                        return {
+                                          ...worldLayer,
+                                          id: makeFqrLayerId(fqrName, worldLayer.id),
+                                          source: hillshadeFqrId,
+                                        }
+                                    }
+                                } else if (worldLayer.source === DATA_KEYS.NE6) {
+                                    // pass, only world map
+                                } else if (worldLayer.id === BACKGROUND_LAYER_ID) {
+                                    // pass, only world map (note that we're testing the *layer id* here; there is no source used)
+                                } else {
+                                    console.warn(`Unhandled world map layer for ${fqrName}: ${worldLayer}`)
+                                }
+                            })
+                            .filter(Boolean) // In case we fail to create some layers, we don't want to break everything.
+                            .forEach(fqrLayer => {
+                                style.layers.push(fqrLayer)
+                            })
+
+                        })
+
+                        // We've copied all of the world layers to FQRs, in the same order. Now it's time to take all of the
+                        // satellite layers and move them to the beginning.
+                        for (const [index, layer] of style.layers.entries()) {
+                            layer.__sortOrder = index
                         }
-                        updateSource('openstreetmap-openmaptiles', iiabMapsDotBlackPatch.getMaxZoomOSM())
-                        updateSource('s2maps-sentinel2-2023', iiabMapsDotBlackPatch.getMaxZoomS2maps())
-
-                        // Sources that use the terrarium file. We don't necessarily even use all of them
-                        // but we'll change them here in case we do.
-                        updateSource('terrarium', iiabMapsDotBlackPatch.getMaxZoomTerrariumPmtiles())
-                        updateSource('hillshade', iiabMapsDotBlackPatch.getMaxZoomTerrariumPmtiles())
-                        updateSource('contours', iiabMapsDotBlackPatch.getMaxZoomTerrariumPmtiles())
-
-                        // We could `updateSource` for 'naturalearth6-NE2_HR_SR_W_DR-WEBP' as well, but it looks
-                        // okay without adjusting, and we should stress that this only changes for CI so
-                        // we won't bother for now.
-
-                        // We want to doublecheck that 'openstreetmap-openmaptiles' is in the sources because the map sometimes
-                        // starts up intermittently with protomaps, though it rights itself promptly.
-                        if (WORLD_MAP_VECTOR_TYPE === VECTOR_TYPE_NATURAL_EARTH && 'openstreetmap-openmaptiles' in style.sources) {
-                            if (mapStyleChoice === STYLE_NATURAL) {
-                                iiabMapsDotBlackPatch.setLibertyForOsmToNaturalEarth(style)
+                        style.layers.sort((a, b) => {
+                            const a_s2maps = a.id.startsWith(DATA_KEYS.S2) || a.id.startsWith(DATA_KEYS.IIABSAT)
+                            const b_s2maps = b.id.startsWith(DATA_KEYS.S2) || b.id.startsWith(DATA_KEYS.IIABSAT)
+                            if (a_s2maps !== b_s2maps) {
+                                return b_s2maps - a_s2maps
+                            } else {
+                                return a.__sortOrder - b.__sortOrder
                             }
-                            if (mapStyleChoice === STYLE_HYBRID) {
-                                iiabMapsDotBlackPatch.setHybridForOsmToNaturalEarth(style)
-                            }
-                        }
+                        })
 
+                        // For each currently active world map source, set the maxzoom and url for the
+                        // worldPmtilesFile that we detected (if it exists) rather than what maps.black
+                        // expects.
+                        //
+                        // `style.sources[DATA_KEYS.TERRARIUM]` and `style.sources[DATA_KEYS.HILLSHADE`]
+                        // refer to the same object so we only have to set it once.
+                        //
+                        // We could `setMaxZoom` for DATA_KEYS.NE6 as well in case of the tiny CI variant,
+                        // (4-ci) but it looks good enough for CI without adjusting.
+                        activeWorldMapSourceIds.forEach(dataKey => {
+                            // If there's no category, it's not part of worldPmtilesFiles and thus not a
+                            // world map file we're trying to override here (i.e. NE6 or HILLSHADE).
+                            const category = CATEGORY_FOR_DATA_KEY[dataKey]
+                            if (!category) return
+                            const worldPmtilesFile = worldPmtilesFiles[category]
+
+                            // If there's no `worldPmtilesFile`, there's nothing to display regardless so
+                            // don't bother overriding.
+                            if (worldPmtilesFile) {
+                                style.sources[dataKey].url = pmtilesUrl(worldPmtilesFile.url)
+                                style.sources[dataKey].maxzoom = worldPmtilesFile.maxzoom
+                            }
+                        })
+
+                        // NOTE: This handler needs to run every time the style changes, so this flag has to
+                        // be set per-`style`, not as a one-time global variable.
                         style.iiabPatched = true
                     }
                     return handlerResult
-                },
-                getMaxZoomTerrariumPmtiles: () => {
-                    // We are looking at a full quality region. Let's make sure we can see full quality terrain.
-                    if (!!activeFQRegionName) {
-                        return 10
-                    }
-
-                    // It seems that maps.black sets this up whether or not it
-                    // sees the terrain file, so we'll default to some valid value (1)
-
-                    return WORLD_MAP_TERRAIN_MAX_ZOOM || 1
-                },
-                getMaxZoomS2maps: () => {
-                    // We are looking at a full quality region. Let's make sure we can zoom all the way in.
-                    if (!!activeFQRegionName) {
-                        return 13
-                    }
-
-                    return WORLD_MAP_SATELLITE_MAX_ZOOM
-                },
-                getMaxZoomOSM: () => {
-                    // We are looking at a full quality region. Let's make sure we can zoom all the way in.
-                    if (!!activeFQRegionName) {
-                        return 14
-                    }
-
-                    return WORLD_MAP_VECTOR_MAX_ZOOM
-                },
-
-                getPmtilesName: (baseName, url) => {
-                    if (!activeFQRegionName) {
-                        console.log("not currently viewing a Full Quality Region; pmtiles file name unchanged", url)
-                        return url
-                    }
-
-                    const pmtilesDates = downloadedFQRegions[activeFQRegionName].dates
-
-                    if (baseName.startsWith("terrarium")) {
-                        // terrarium actually starts with "terrarium-z0-z10".
-                        // We chop off the z0-z10 to avoid confusing since we
-                        // make lower zoom versions.
-                        fname = `terrarium.${pmtilesDates.terrain}.full-region.` + activeFQRegionName
-                        console.log("pmtiles file name for full quality region", fname)
-                        return url.replace(/terrarium-z0-z10.pmtiles$/, fname + ".pmtiles")
-                    } else if (baseName.startsWith("openstreetmap")) {
-                        fname = baseName + `.${pmtilesDates.vector}.full-region.` + activeFQRegionName
-                        console.log("pmtiles file name for full quality region", fname)
-                        return url.replace(/openstreetmap-openmaptiles.pmtiles$/, fname + ".pmtiles")
-                    } else if (baseName.startsWith("s2maps")) {
-                        fname = baseName + `.${pmtilesDates.satellite}.full-region.` + activeFQRegionName
-                        console.log("pmtiles file name for full quality region", fname)
-                        return url.replace(/s2maps-sentinel2-2023.pmtiles$/, fname + ".pmtiles")
-                    }
-                    console.log("pmtiles file needs no change", fname)
-                    return url
-                },
-
-                // Even though maps.black thinks this is an OpenStreetMap file, it's actually a
-                // Natural Earth file. These are formatted the same way given the same schema,
-                // but it's apparently created with different zoom ranges in mind so the styles
-                // are a bit different. This function adjust the OpenStreetMap style to behave
-                // like the Natural Earth style (for the world map. FQRs should all be actual
-                // OpenStreetMap) This function is generated by:
-                //
-                // https://github.com/iiab/maps2/blob/master/build-tiles/nat-to-osm
-                //
-                // It also makes sure that these zoom levels are the only differences between
-                // these the styles.
-                setLibertyForOsmToNaturalEarth: (style) => {
-                    console.log("Preparing openstreetmap liberty style for a naturalearth pmtiles file")
-
-                    UNEXPECTED_ID_ERROR = 'Unexpected id in layer in `setLibertyForOsmToNaturalEarth`'
-
-                    if (style.layers[4].id === 'landuse_residential') {
-                        style.layers[4].maxzoom = 20 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[8].id === 'landcover_wetland') {
-                        style.layers[8].minzoom = 8 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[19].id === 'aeroway_fill') {
-                        style.layers[19].minzoom = 8 // from 11
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[20].id === 'aeroway_runway') {
-                        style.layers[20].minzoom = 8 // from 11
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[21].id === 'aeroway_taxiway') {
-                        style.layers[21].minzoom = 8 // from 11
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[42].id === 'road_motorway_link_casing') {
-                        style.layers[42].minzoom = 8 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[44].id === 'road_link_casing') {
-                        style.layers[44].minzoom = 8 // from 13
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[49].id === 'road_path_pedestrian') {
-                        style.layers[49].minzoom = 8 // from 14
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[50].id === 'road_motorway_link') {
-                        style.layers[50].minzoom = 8 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[52].id === 'road_link') {
-                        style.layers[52].minzoom = 8 // from 13
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[61].id === 'road_one_way_arrow') {
-                        style.layers[61].minzoom = 8 // from 16
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[62].id === 'road_one_way_arrow_opposite') {
-                        style.layers[62].minzoom = 8 // from 16
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[83].id === 'building') {
-                        style.layers[83].minzoom = 8 // from 13
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[83].id === 'building') {
-                        style.layers[83].maxzoom = 20 // from 14
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[84].id === 'building-3d') {
-                        style.layers[84].minzoom = 8 // from 14
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[88].id === 'waterway_line_label') {
-                        style.layers[88].minzoom = 8 // from 10
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[91].id === 'poi_r20') {
-                        style.layers[91].minzoom = 8 // from 17
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[92].id === 'poi_r7') {
-                        style.layers[92].minzoom = 8 // from 16
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[93].id === 'poi_r1') {
-                        style.layers[93].minzoom = 8 // from 15
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[95].id === 'highway-name-path') {
-                        style.layers[95].minzoom = 8 // from 15.5
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[96].id === 'highway-name-minor') {
-                        style.layers[96].minzoom = 8 // from 15
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[97].id === 'highway-name-major') {
-                        style.layers[97].minzoom = 8 // from 12.2
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[100].id === 'road_shield_us') {
-                        style.layers[100].minzoom = 8 // from 9
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[101].id === 'airport') {
-                        style.layers[101].minzoom = 8 // from 10
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[103].id === 'label_village') {
-                        style.layers[103].minzoom = 8 // from 9
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[105].id === 'label_state') {
-                        style.layers[105].maxzoom = 20 // from 8
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[108].id === 'label_country_3') {
-                        style.layers[108].maxzoom = 20 // from 9
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[109].id === 'label_country_2') {
-                        style.layers[109].maxzoom = 20 // from 9
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[110].id === 'label_country_1') {
-                        style.layers[110].maxzoom = 20 // from 9
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                },
-
-                // Even though maps.black thinks this is an OpenStreetMap file, it's actually a
-                // Natural Earth file. These are formatted the same way given the same schema,
-                // but it's apparently created with different zoom ranges in mind so the styles
-                // are a bit different. This function adjust the OpenStreetMap style to behave
-                // like the Natural Earth style (for the world map. FQRs should all be actual
-                // OpenStreetMap) This function is generated by:
-                //
-                // https://github.com/iiab/maps2/blob/master/build-tiles/nat-to-osm
-                //
-                // It also makes sure that these zoom levels are the only differences between
-                // these the styles.
-                setHybridForOsmToNaturalEarth: (style) => {
-                    console.log("Preparing openstreetmap hybrid style for a naturalearth pmtiles file")
-
-                    UNEXPECTED_ID_ERROR = 'Unexpected id in layer in `setHybridForOsmToNaturalEarth`'
-
-                    if (style.layers[3].id === 'housenumber') {
-                        style.layers[3].minzoom = 9 // from 17
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[8].id === 'road_minor') {
-                        style.layers[8].minzoom = 9 // from 13
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[12].id === 'aeroway-taxiway') {
-                        style.layers[12].minzoom = 9 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[28].id === 'poi_label') {
-                        style.layers[28].minzoom = 9 // from 14
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[29].id === 'airport-label') {
-                        style.layers[29].minzoom = 9 // from 10
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[30].id === 'road_major_label') {
-                        style.layers[30].minzoom = 9 // from 13
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[32].id === 'place_label_city') {
-                        style.layers[32].maxzoom = 20 // from 16
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[33].id === 'country_label-other') {
-                        style.layers[33].maxzoom = 20 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
-                    if (style.layers[34].id === 'country_label') {
-                        style.layers[34].maxzoom = 20 // from 12
-                    } else {
-                        console.log(UNEXPECTED_ID_ERROR)
-                    }
                 },
             }
             // Defining these hash get/set functions outside of the window load because we
             // need to run some of it earlier. Again, the overall code layout sucks and we
             // should reorganize it.
+            //
+            // This should be called:
+            // * On start to correct any mistakes in the URL (covered by `setUpMap`)
+            // * On a globe, terrain, or style change (also covered by `setUpMap`)
+            // * On map move (covered by `map.on('moveend',...`)
             function setHash() {
                 // Prevent some absurd precision. This may even be too much.
                 const lat = Math.round(mb.lat * 1000000) / 1000000
@@ -469,84 +381,92 @@
                 const zoom = Math.round(mb.zoom * 100) / 100
                 const globe = mb.globe ? 'g' : 'm' // [g]lobe : [m]ercator (i.e. like a paper map)
                 const terrain = mb.terrain ? 't' : 'f' // [t]errain : [f]lat (i.e. no mountains)
-                history.replaceState({}, "", `#${lat}/${lon}/${pitch}/${bearing}/${zoom}/${globe}/${terrain}/${mapStyleChoice}/${activeFQRegionName}`)
+                history.replaceState({}, "", `#${lat}/${lon}/${pitch}/${bearing}/${zoom}/${globe}/${terrain}/${mapStyleChoice}`)
             }
 
-            // Why two different functions for reading the URL hash?
-            //
-            // The mb orientation params seem to need to be set *before* window load, or else an
-            // intermittent 404 in a resource (pmtiles, even js? just watch the console) will
-            // (somehow) cause mb to freak out or something, defaulting to zero values for all
-            // of them. Calling `readHash()` early on seems to be close enough to setting the html tag
-            // parameters on <maps-black> I guess? Which it seems to hold onto more robustly.
-            //
-            // Strangely, if we set the `globe` parameter here, it seems to make `mb.globe = ...`
-            // not work later on, which makes the `GlobeControl` no longer work. So, we call
-            // `readHashGlobeAndTerrain()` after window load. (We include terrain for uniformity).
-            //
-            // We already handle `mapStyleChoice` in our own funny way so it doesn't really matter
-            // when it's set.
             function readHash() {
-                const [lat, lon, pitch, bearing, zoom, globe, terrain, _mapStyleChoice, _activeFQRegionName] = window.location.hash.slice(1).split('/')
+                const [lat, lon, pitch, bearing, zoom, globe, terrain, _mapStyleChoice] = window.location.hash.slice(1).split('/')
 
-                activeFQRegionName = _activeFQRegionName || ""
-
-                mapStyleChoice = tryAvailableStyle(_mapStyleChoice)
+                // If someone puts in a junk value, default to hybrid.
+                //
+                // We don't want to deal with valid-but-unavailable styles here because we want to load
+                // ASAP and hope for the best (the expected 99% case). For the cases where the style is
+                // unavailable, it will be handled by `fixStyleOnStartup`.
+                mapStyleChoice = VALID_STYLES.includes(_mapStyleChoice) ? _mapStyleChoice : STYLE_HYBRID
 
                 if (window.location.hash) {
-                    mb.lat = lat || 0
-                    mb.lon = lon || 0
-                    mb.pitch = pitch || 0
-                    mb.bearing = bearing || 0
-                    mb.zoom = zoom || 0
+                    return {
+                      "lat": lat || 0,
+                      "lon": lon || 0,
+                      "pitch": pitch || 0,
+                      "bearing": bearing || 0,
+                      "zoom": zoom || 0,
+                      "mapstyle": getMdbMapStyle(),
+                      "globe": globe === 'g',
+
+                      // contour lines is another thing that uses terrain maps, which we can consider
+                      "terrain": terrain === 't',
+                      "hillshade": terrain === 't',
+                    }
                 } else {
                     // If there's no initial hash, set the default view once the map loads
                     shouldSetDefaultView = true
+
+                    return {
+                      "mapstyle": getMdbMapStyle(),
+                    }
                 }
             }
-            function readHashGlobeAndTerrain() {
-                const [lat, lon, pitch, bearing, zoom, globe, terrain, _mapStyleChoice] = window.location.hash.slice(1).split('/')
-                mb.globe = globe === 'g'
 
-                // contour lines is another thing that uses terrain maps, which we can consider
-                mb.terrain = mb.hillshade = (terrain === 't') && terrainAvailable()
-            }
             // await until(function () { return someCondition })
             // or
             // await until(() => someCondition)
-            function until(condition, period=300) {
+            function until(condition, period=300, timeout=15000) {
+                let elapsed = 0
                 return new Promise(resolve => {
                     function check() {
+                        elapsed += period
                         if (condition()) {
                             resolve()
                         } else {
-                            setTimeout(check, period)
+                            if (elapsed < timeout) {
+                                setTimeout(check, period)
+                            }
                         }
                     }
                     check()
                 })
             }
 
-            // We need a timeout to wait for mb.map.style.loaded() to be true and
-            // for setFQRegions to conclude (the latter much less likely to come later)
-            let showFQRegionOutlinesTimeout = null
+            const mapStylePresent = () => (mb && mb.map && mb.map.style)
+
+            // The more proper thing would be mb.map.style.loaded() or even
+            // mb.map.isStyleLoaded(), but this version seems to work for what
+            // we need. .loaded() checks a few things, including _loaded and
+            // that a bunch of source caches (whatever those are) are loaded
+            // as well. For whatever reason, it seems that if we are looking
+            // at an FQR that crosses the antimeridian, that FQR's source
+            // cache is not loaded (it even goes from loaded to not loaded
+            // when you start looking at it). But you can see the FQR. I'm
+            // not sure what's going on with that and I'm not going to try
+            // to figure that out right now. It seems to work.
+            //
+            // Also, this version is generally much faster and makes initial
+            // page loads nicer for FQR rectangles and setting FQR terrain.
+            // Hopefully I'm not wrong that this is good enough and we won't
+            // see errors show up.
+            const mapStyleLoaded = () => (mapStylePresent() && mb.map.style._loaded)
 
             // Show the outlines of the full quality regions and make them interactive.
-            function showFQRegionOutlines() {
-                // Whether we're setting a new timeout, actually showing the full quality region
-                // outlines, or neither, make sure no further timeouts are looming.
-                clearTimeout(showFQRegionOutlinesTimeout)
+            async function drawFQRegionOutlines() {
 
-                const styleLoaded = (mb && mb.map && mb.map.style && mb.map.style.loaded());
-                if (downloadedFQRegions === null || !styleLoaded) {
-                  showFQRegionOutlinesTimeout = setTimeout(showFQRegionOutlines, 300)
-                  return
-                }
+                await until(mapStyleLoaded)
+                const fqrs = await downloadedFQRegions
 
-                for (regionName_ in downloadedFQRegions) {
+                for (regionName_ in fqrs.regions) {
                     const regionName = regionName_ // fix variable capturing in callbacks below
                     const regionId = "region-" + regionName
-                    const [min_lon, min_lat, max_lon, max_lat] = downloadedFQRegions[regionName].bbox
+                    const [min_lon, min_lat, max_lon, max_lat] = fqrs.regions[regionName].ui_bounds
 
                     if (mb.map.getSource(regionId)) {
                         // Looks like we already ran this. Quit without setting a timeout.
@@ -577,7 +497,7 @@
                         id: regionId + "~line", // using "~" as a separator because it can't be part of a region name
                         type: "line",
                         source: regionId,
-                        layout:{},
+                        layout: {},
                         paint: {'line-color': '#00FFFF', 'line-width': 5, 'line-opacity': 0.7},
                     })
                     // Make a visible layer with the outline of the rectangle.
@@ -585,7 +505,7 @@
                         id: regionId + "~line-2", // using "~" as a separator because it can't be part of a region name
                         type: "line",
                         source: regionId,
-                        layout:{},
+                        layout: {},
                         paint: {'line-color': '#000000', 'line-width': 3, 'line-opacity': 0.7},
                     })
                     // Add an invisible layer that we will check for click events on later.
@@ -593,79 +513,294 @@
                         id: regionId + "~click",
                         type: "fill",
                         source: regionId,
-                        layout:{},
-                        paint: {'fill-color': '#4444FF', 'fill-opacity': 0},
-                    })
-                    if (activeFQRegionName === regionName) {
-                        // If we're looking at a full quality region, create a half-transparent black
-                        // "blockout" area around the region, so it's clear what the focus is
-                        //
-                        // Create the source defining the MultiPolygon of the blockout area.
-                        mb.map.addSource(regionId + "~blockout", {
-                            type: 'geojson',
-                            data: {
-                                type: 'Feature',
-                                geometry: {
-                                    type: 'MultiPolygon',
-                                    // TODO - globe math instead of plain adding
-                                    // TODO - make this a polygon with a hole in it
-                                    coordinates: [[[
-                                        [min_lon - 10, max_lat],
-                                        [min_lon - 10, max_lat + 10],
-                                        [max_lon + 10, max_lat + 10],
-                                        [max_lon + 10, max_lat],
-                                        [min_lon - 10, max_lat],
-                                    ]], [[
-                                        [min_lon - 10, min_lat],
-                                        [min_lon - 10, min_lat - 10],
-                                        [max_lon + 10, min_lat - 10],
-                                        [max_lon + 10, min_lat],
-                                        [min_lon - 10, min_lat],
-                                    ]], [[
-                                        [min_lon, min_lat],
-                                        [min_lon, max_lat],
-                                        [min_lon - 10, max_lat],
-                                        [min_lon - 10, min_lat],
-                                        [min_lon, min_lat],
-                                    ]], [[
-                                        [max_lon + 10, min_lat],
-                                        [max_lon + 10, max_lat],
-                                        [max_lon, max_lat],
-                                        [max_lon, min_lat],
-                                        [max_lon + 10, min_lat],
-                                    ]]],
-                                },
-                            },
-                        });
-                        // Add the blockout area as a visible layer.
-                        mb.map.addLayer({
-                            id: regionId + "~blockout",
-                            type: "fill",
-                            source: regionId + "~blockout",
-                            layout:{},
-                            paint: {'fill-color': '#000000', 'fill-opacity': 0.5},
-                        })
-                    }
-                    // Make the region clickable via the above invisbile area.
-                    // This brings the user from the full world map to a view of just the region.
-                    mb.map.on('click', regionId + "~click", e => {
-                        if (regionName === activeFQRegionName) {
-                            return
+                        layout: {},
+                        // have to hide it with fill-opacity because we need `layout: {visibility: "visible"}`
+                        // (which is the default) to see if it's on screen
+                        paint: {'fill-color': '#FF2222', 'fill-opacity': 0},
+                        metadata: {
+                            // To make it simpler to retrieve and find later
+                            'iiab:center': ({
+                                lng: min_lon + (max_lon - min_lon) / 2,
+                                lat: min_lat + (max_lat - min_lat) / 2,
+                            }),
                         }
-                        const [min_lon, min_lat, max_lon, max_lat] = downloadedFQRegions[regionName].bbox
-
-                        // First we kick off a zoom animation to a view focusing on the region.
-                        mb.map.fitBounds([[min_lon, min_lat], [max_lon, max_lat]], {})
-
-                        // Then we create a handler that gets called once the zoom animation is complete.
-                        // (We don't have to worry about removing this handler. applyMapStyle will refresh
-                        // the map and wipe everthing.)
-                        mb.map.on('moveend', () => {
-                            activeFQRegionName = regionName
-                            applyMapStyle()
-                        })
+                    })
+                    // Make the region clickable via the above invisible area.
+                    // This brings the user from the full world map to a view of just the region.
+                    // TODO - try one handler for multiple layers: https://github.com/maplibre/maplibre-gl-js/pull/4570
+                    mb.map.on('click', regionId + "~click", e => {
+                        if (fqRegionsControl.isDeleteModeActive()) {
+                            fqRegionsControl.onClickDeleteRegion(regionName)
+                        }
+                    })
+                    mb.map.on('mouseenter', regionId + "~click", e => {
+                        if (fqRegionsControl.isDeleteModeActive()) {
+                            mb.map.setPaintProperty(regionId + "~click", 'fill-opacity', 0.5)
+                            mb.map.setPaintProperty(regionId + "~line-2", 'line-color', '#FF0000')
+                        }
+                    })
+                    mb.map.on('mouseleave', regionId + "~click", e => {
+                        mb.map.setPaintProperty(regionId + "~click", 'fill-opacity', 0)
+                        mb.map.setPaintProperty(regionId + "~line-2", 'line-color', '#000000')
                     })
                 }
+                mb.map.on('click', e => {
+                    // Whether or not we just clicked on a region, make sure that we turn off FQR delete mode.
+                    // Don't affect draw mode though.
+                    fqRegionsControl.endDeleteMode()
+                })
+
+                // Before we declare the regions as shown (`fqRegionsShown`), we have to make sure
+                // sure they're actually visible (assuming we have any). Since we don't know where
+                // the user is looking, we just make a world-wide region and wait until it's
+                // visible.
+                mb.map.addSource("world~test", {
+                    type: 'geojson',
+                    data: {
+                        type: 'Feature',
+                        geometry: {
+                            type: 'Polygon',
+                            coordinates: [[
+                                [-180, -90],
+                                [-180, 90],
+                                [180, 90],
+                                [180, -90],
+                                [-180, -90],
+                            ]],
+                        },
+                    },
+                });
+                mb.map.addLayer({
+                    id: "world~test",
+                    type: "fill",
+                    source: "world~test",
+                    layout: {},
+                    paint: {'fill-color': '#FF2222', 'fill-opacity': 0},
+                })
+                await until(() =>
+                    mb.map.queryRenderedFeatures()
+                    .filter(f=>f.layer.id.includes("world~test"))
+                    .length
+                )
+                // Don't waste rendering time thinking about "world~test"
+                mb.map.setLayoutProperty("world~test", "visibility", "none")
+
+                mb.map.fqRegionsShown = true // attach to `mb.map` so that it clears if we reset the map
+            }
+
+            // Hide region outlines to cut down on annoying things on
+            // the screen when zoomed in
+            async function setFQRegionOutlinesVisibility() {
+                await until(() => mb.map && mb.map.fqRegionsShown)
+                const fqrs = await downloadedFQRegions
+
+                // Hide the lines if you zoom in enough
+                const lineVisibility = mb.map.getZoom() > 10 ? "none" : "visible"
+                for(regionName in fqrs.regions) {
+                    // TODO - fade instead? or in addition?
+                    const regionId = "region-" + regionName
+                    mb.map.setLayoutProperty(regionId + "~line", "visibility", lineVisibility)
+                    mb.map.setLayoutProperty(regionId + "~line-2", "visibility", lineVisibility)
+                    // Hiding the `click~` layer as well would probably speed things up even more.
+                    // Unfortunately for now we need it to identify that we're looking at a region.
+                }
+            }
+
+            async function getRegionsOnScreen() {
+                await until(() => mb.map.fqRegionsShown)
+
+                const mapCenter = mb.map.getCenter()
+                return (
+                    mb.map.queryRenderedFeatures()                                   // Get everything on screen
+                        .filter(f=>f.layer.id.includes("~click"))                    // The clickable areas exactly cover the region we need, and are available in every style
+                        .sort((f1, f2) => (                                          // Order by proximity to the center of the map
+                            mapCenter.distanceTo(f1.layer.metadata['iiab:center']) -
+                            mapCenter.distanceTo(f2.layer.metadata['iiab:center'])
+                        ))
+                        .map(f=>f.source.split('region-')[1])                        // Extract the name of the region
+                )
+            }
+
+            // Are we (roughly) so much looking at a region (any region) that it obscures the world map?
+            async function isWorldMapObscuredByFQR(regionsOnScreen) {
+                const fqrs = await downloadedFQRegions
+
+                const mapBounds = mb.map.getBounds()
+                const mapCorners = [
+                  mapBounds.getSouthWest(),
+                  mapBounds.getSouthEast(),
+                  mapBounds.getNorthWest(),
+                  mapBounds.getNorthEast(),
+                ]
+
+                // Does SOME region contain EVERY corner of the map bounds?
+                return regionsOnScreen
+                .map(regionName => new maplibregl.LngLatBounds(fqrs.regions[regionName].ui_bounds))
+                .some(regionBounds =>
+                    // region.ui_bounds, like region.bbox, has its western coordinate "wrapped" (i.e. -180 to 180).
+                    // However unlike bbox, if it crosses the antimeridian, the eastern coordinate does not wrap:
+                    //
+                    // * west < 180 < east
+                    //
+                    // mapCorners is the same. It "wraps" its western coordinate but not its eastern coordinate.
+                    // As you scroll around the antimeridian, mapCorners switches between:
+                    //
+                    // * west < 180 < east
+                    // * west < -180 < east
+                    //
+                    // So, we should just need to try as-is (for the first case), or adding 360 to the longitudes
+                    // (for the second case). We could reduce the number of checks by doing more complicated logic,
+                    // but I would rather keep it simple for now.
+                    mapCorners
+                      .every(lngLat => regionBounds.contains(lngLat)) ||
+                    mapCorners
+                      .map(({lng, lat}) => ({lng: lng + 360, lat}))
+                      .every(lngLat => regionBounds.contains(lngLat))
+                )
+            }
+
+            async function setBestTerrainSource(regionsOnScreen) {
+                // Set the right terrain source based on which FQR might be on screen if we have
+                // terrain turned on.
+
+                await until(mapStyleLoaded)
+                const fqrs = await downloadedFQRegions
+
+                worldMapTerrain = (await worldMap.pmtilesFiles).terrain
+
+                if (!mb.terrain) {
+                    return
+                }
+
+                const curTerrain = mb.map.getTerrain()
+                const curTerrainSource = curTerrain && curTerrain.source
+
+                // Pick a terrain source. Basically: if we're looking at a region, pick that.
+                // If not, pick the world map terrain. There are many edge cases though.
+                const newTerrainSource = (() => {
+                    if (worldMapTerrain && worldMapTerrain.maxzoom === 10) {
+                        // If the world map is maximum zoom, don't bother with FQR terrain
+                        return DATA_KEYS.TERRARIUM
+                    }
+                    if (regionsOnScreen.length) {
+                        // awkward situation to be looking at multiple regions,
+                        // so take the first one (which is the closest to the
+                        // map center, see sorting above)
+                        return fqrs.regions[regionsOnScreen[0]].pmtilesFiles.terrain.sourceId
+                    }
+                    if (worldMapTerrain && worldMapTerrain.maxzoom > 0) {
+                        // If no FQRs are on screen and we have a world map terrain, return to it
+                        return DATA_KEYS.TERRARIUM
+                    }
+                    if (curTerrainSource) {
+                        // If no FQRs are on screen and we have no world map terrain, but we have some terrain
+                        // loaded (i.e. this is not for initialization), stick with the one that's loaded.
+                        // Even if we're not looking at it now, decent chance we'll look at it again soon.
+                        return curTerrainSource
+                    }
+                    if (fqrs.count) {
+                        // If no FQRs are on screen, and we have no world map terrain, and no terrain is
+                        // currently loaded, (probably initializing) just pick an arbitrary FQR to start with.
+                        return Object.values(fqrs.regions)[0].pmtilesFiles.terrain.sourceId
+                    }
+                    // If we have no FQRs at all, and we have no world map terrain, report a bug because
+                    // terrain should never be turned on in this case. And then, pick
+                    // DATA_KEYS.TERRARIUM anyway, I think it would just use the dummy terrain file.
+                    console.warn("Trying to choose a terrain source when we have none!")
+                    return DATA_KEYS.TERRARIUM
+                })()
+
+                // Set the new terrain if there is no currently set terrain, or if the new one is different
+                if (curTerrainSource !== newTerrainSource) {
+                    // console.log("setting terrain source:", newTerrainSource)
+                    mb.map.setTerrain(
+                        {source: newTerrainSource, exaggeration: 0.05}
+                    )
+                }
+            }
+
+            // Hide FQRs that we aren't looking at, and hide the world map if we're looking at an FQR.
+            /*
+            async function hideUnseenFQRs(regionsOnScreen) {
+                // THIS FUNCTION IS UNUSED for now (also commented out at the function call)
+                //
+                // I've been doing cleanup, particularly performance related, after implementing seamless
+                // FQRs. I have found some glitchiness in the process. It may or may not be related to
+                // this function, and actually may or may not have existed before of any of this cleanup work.
+                // All the same, I'm dropping this function for now because cleanup is taking up a lot of time,
+                // I don't want to risk adding more glitches, and as of yet there isn't much reason to
+                // think that performance is a big issue (given that most people only have one FQR). Other
+                // cleanup stuff I am keeping though, because it's not just performance. I think the cost is
+                // worth the benefit for those.
+                //
+                // But, in case I revisit performance / glitchiness, here a couple of my current thoughts
+                // about the source of the glitchiness:
+                //
+                // 1) Best guess now: `setBestTerrainSource` changes the terrain source, and maplibre is just
+                // buggy internally and stops displaying certain layers, or maybe incorrectly draws certain
+                // layers over others, or something. I have seen this happen without calling this function
+                // (`hideUnseenFQRs`), but I'm not 100% sure this function doesn't make it happen more often.
+                // Investigating this is a real slog and I don't want to take any more time with it. Perhaps
+                // a remedy to try would be to upgrade maplibre, maybe they've ironed some things out?
+                //
+                // 2) Less likely: There may be something wrong with the `regionsOnScreen` thing. Like, maybe
+                // the `...~click` layers that it's looking for doesn't show up all the time, so it doesn't
+                // register that you're looking at the region you're looking at? We could debug to confirm
+                // this (if we wanted to take more time). If it is the case, we could improve this by
+                // upgrading maplibre and using the bounds `intersects` function (not available in our
+                // current version) instead of looking to see if the `...~click` layer is being rendered.
+                // This was my initial guess before I considered `setBestTerrainSource`. Still, maybe
+                // `hideUnseenFQRs` would compound it? And maybe a better `regionsOnScreen` would fix it.
+
+                await until(mapStyleLoaded)
+                const fqrs = await downloadedFQRegions
+
+                const regionsSet = new Set(Object.keys(fqrs.regions))
+                const regionsOnScreenSet = new Set(regionsOnScreen)
+                const regionsOffScreenSet = regionsSet.difference(regionsOnScreenSet)
+
+                // TODO
+                //   regions(On/Off)ScreenSet.forEach(regionName => {
+                //     worldMapOSMLayers.forEach(worldLayerId => {
+                //       mb.map.setLayoutProperty(
+                //         makeFqrLayerId(regionName, worldLayerId), "visibility", "visible" / "none"
+                //       )
+                //     }
+                //   }
+                //
+                //   But for optimization, keep track of which regions are already hidden or visible so I only update the necessary ones.
+            }
+            */
+
+            async function hideWorldMapIfObscured(regionsOnScreen) {
+                await until(mapStyleLoaded)
+                worldMapVector = (await worldMap.pmtilesFiles).vector
+
+                const shouldHideWorldMap = (
+                  worldMapVector &&
+                  (mb.map.getZoom() >= worldMapVector.maxzoom + 1) &&
+                  (await isWorldMapObscuredByFQR(regionsOnScreen))
+                )
+                const worldLayerVisibility = shouldHideWorldMap ? "none" : "visible"
+                if (mb.terrain) {
+                    mb.map.setLayoutProperty("hillshade", "visibility", worldLayerVisibility)
+                }
+                worldMapOSMLayers.forEach(
+                    layerName => mb.map.setLayoutProperty(layerName, "visibility", worldLayerVisibility)
+                )
+            }
+
+            // Everything that should happen when we stop moving the map or (re)load the map.
+            async function onMoveEnd() {
+                setHash()
+                setFQRegionOutlinesVisibility()
+
+                const regionsOnScreen = await getRegionsOnScreen()
+                setBestTerrainSource(regionsOnScreen)
+
+                // Skipping for now. See function definition.
+                // hideUnseenFQRs(regionsOnScreen)
+                hideWorldMapIfObscured(regionsOnScreen)
             }
 
             function setDefaultView() {
@@ -679,93 +814,646 @@
                     shouldSetDefaultView = false
                 }
             }
-            let drawControl, terraDrawInstance
-            let downloadedFQRegions = null;
-            function setFQRegions() {
-                return fetch('{{ tile_extract.info_file }}')
-                    .then((response) => {
-                        if (response.status < 400) {
-                            return response.json()
-                        } else {
-                            // keep `downloadedFQRegions` null if it returns 400 or 500 range (though that might go straight to `.catch` anyway).
-                            console.error("Failed to load Full Quality Regions:", response.status, response.statusText)
-                            return null
-                        }
-                    })
-                    .catch((error) => {
-                        // Keep `downloadedFQRegions` at null if there is an error
-                        console.error("Failed to load Full Quality Regions:", error)
-                    })
-                    .then((json) => {
-                        // Keep `downloadedFQRegions` at null if the expected field is not there. Perhaps it returned < 400 but with empty data.
-                        if (json && json.regions) {
-                          downloadedFQRegions = json.regions;
-                        }
-                    });
+
+            IIAB_SATELLITE_LICENSE = "CC-BY-NC-SA: IIAB Satellite (Contains modified Copernicus Sentinel data 2025)"
+
+            // NE itself does not require attribution but upon closer examination some parts of this license may be necessary.
+            // Using maps.black's LICENSE.txt retrieval system would be more of a pain than just pasting this text here.
+            //
+            // https://github.com/maps-black/maps.black/blob/main/tilejson/naturalearth-openmaptiles.LICENSE.txt
+            NE_OMT_LICENSE = `
+              Public domain, made with Natural Earth.
+              Free vector and raster map data @ https://naturalearthdata.com/.
+              Additional data from Wikidata.org, CC0.
+              Processing done by https://maps.black/.
+              Released under https://creativecommons.org/public-domain/cc0/ public domain license.
+
+              Schema:
+
+              Copyright (c) 2024, MapTiler.com & OpenMapTiles contributors.
+              All rights reserved.
+
+              The vector tile schema has been developed by Klokan Technologies GmbH and
+              was initially modelled after the cartography of the CARTO's Positron basemap
+              with permission from CartoDB Inc.
+              The vector tile schema has been refined and improved in cooperation with
+              the Wikimedia Foundation and is heavily influenced by years of
+              Paul Norman's experience of creating maps from OpenStreetMap data.
+
+              The cartography and visual design features of the map tile schema (also known as
+              the "look and feel" of the map) are licensed under the Creative Commons
+              Attribution 4.0 license.
+              To view a copy of the license, visit http://creativecommons.org/licenses/by/4.0/.
+
+              Products or services using maps derived from OpenMapTiles schema need to visibly
+              credit "OpenMapTiles.org" or reference "OpenMapTiles" with a link to
+              http://openmaptiles.org/.
+
+              For a browsable electronic map based on OpenMapTiles and OpenStreetMap data, the
+              credit should appear in the corner of the map. For example:
+
+              [© OpenMapTiles](http://openmaptiles.org/) [© OpenStreetMap contributors](http://www.openstreetmap.org/copyright)
+
+              For printed and static maps a similar attribution should be made in a textual
+              description near the image, in the same fashion as if you cite a photograph.
+
+              Exceptions to OpenMapTiles attribution requirement can be in a written form granted
+              by MapTiler (info@maptiler.com).
+              The project contributors grant MapTiler AG the license to give such
+              exceptions on a commercial basis.`.trim().split('\n').map(line => line.trim()).join('\n')
+
+
+            async function fixLicenses() {
+                // Given the multi step process between setting mapStyleChoice and the map displaying, this might have race conditions if users
+                // change styles really quickly. Not sure what else to do but also not sure if that's a high priority. But also, maybe this is
+                // the least bad, since `mapStyleChoice` is early in the chain of events, and perhaps the race condition would thus be in favor
+                // of acting on the newest user change early and repeatedly which would get us the right answer in the end. But in case that's
+                // wrong and we decide we want to go based on the end of the chain of events, we should look at mb.map.getStyle().sources
+
+                const fqrs = await downloadedFQRegions
+                const worldDataKeys = await worldMap.dataKeys
+
+                // Probably enough for maps.black to set all of the licenses after a style switch or first page load
+                await until(mapStyleLoaded)
+
+                // Probably not needed given mapStyleLoaded but if mb.licenses.data isn't there nothing here will work.
+                await until(() => mb.licenses && mb.licenses.data)
+
+                if (geocoderAlternatives[MAP_SEARCH_ENGINE]) {
+                    mb.licenses.search = geocoderAlternatives[MAP_SEARCH_ENGINE].licenses
+                }
+
+                // Does *any* FQR use the given dataKey?
+                const fqrHasSource = dataKey => Object.values(fqrs.regions).some(r => r.dataKeys.includes(dataKey))
+
+                // maps.black.js adds the s2maps and osm licenses based on whether the mapstyle requires it, irrespective of whether the pmtiles
+                // file is altogether missing.
+                const satelliteShowing = [STYLE_SATELLITE, STYLE_HYBRID].includes(mapStyleChoice)
+                const vectorShowing = [STYLE_POLITICAL, STYLE_NATURAL, STYLE_HYBRID].includes(mapStyleChoice)
+
+                if (satelliteShowing) {
+                    // If neither FQRs nor world map are using s2maps, remove the attribution
+                    if (!fqrHasSource(DATA_KEYS.S2) && !worldDataKeys.includes(DATA_KEYS.S2)) {
+                        delete mb.licenses.data[DATA_KEYS.S2]
+                    }
+
+                    // If world map is using Natural Earth vector, add the attribution (FQRs don't use it)
+                    if (fqrHasSource(DATA_KEYS.IIABSAT) || worldDataKeys.includes(DATA_KEYS.IIABSAT)) {
+                        mb.licenses.data[DATA_KEYS.IIABSAT] = IIAB_SATELLITE_LICENSE
+                    }
+                }
+
+                if (vectorShowing) {
+                    // If neither FQRs nor world map are using osm, remove the attribution
+                    if (!fqrHasSource(DATA_KEYS.OSM) && !worldDataKeys.includes(DATA_KEYS.OSM)) {
+                        delete mb.licenses.data[DATA_KEYS.OSM]
+                    }
+
+                    // If either FQRs or world map are using Natural Earth vector, add the attribution
+                    if (worldDataKeys.includes(DATA_KEYS.NE)) {
+                        mb.licenses.data[DATA_KEYS.NE] = NE_OMT_LICENSE
+                    }
+                }
             }
-            setFQRegions()
-                .then(() => {
-                    if (downloadedFQRegions !== null && !!activeFQRegionName && !(activeFQRegionName in downloadedFQRegions)) {
-                        // Real hack with `setTimeout`; I need to refactor `applyMapStyle` and `setUpMap`.
-                        // Setting it to a whole 1000 ms to avoid an intermittent console error.
-                        // This is handling a somewhat uncommon case so I will just go with this non-ideal but easy approach.
-                        setTimeout(() => {
-                            // The currently active Full Quality Region seems to be nonexistent.
-                            // One very likely scenario for this is that the user deleted a region by this name and reloaded the page.
-                            // Another hypothetical is that someone is looking at an old link, or maybe a link copied from another IIAB?
-                            // if downloadedFQRegions is null (see if statement above), maybe there's some connection error, in which case let's not
-                            // go back to the full-sized map. the user may reload the page and succeed.
-                            activeFQRegionName = ""
-                            applyMapStyle()
-                        }, 1000)
+
+            async function getJson(url, skipCache) {
+                let response
+                try {
+                    response = await fetch(url, skipCache ? { cache: 'no-store' } : undefined)
+                    if (response.status === 404) {
+                        return [null, {isNotFound: true}]
+                    } else if (response.status >= 400) {
+                        return [null, `${response.status}: ${response.statusText}`]
+                    }
+                } catch (error) {
+                    return [null, error]
+                }
+                try {
+                    return [await response.json(), null]
+                } catch (error) {
+                    if (error.name === "SyntaxError") {
+                        return [null, {isJsonParse: true}]
+                    }
+                    return [null, error]
+                }
+            }
+
+            const homeDirListPromise = getJson('/maps/data/', true)
+
+            // For normal requests
+            const mapsUrl = path => `/maps/${path}`
+            const regionUrl = (regionName, fileName) => mapsUrl(`${regionName}.fqr/${fileName}`)
+            const regionMetaUrl = regionName => regionUrl(regionName, "meta.json")
+            const regionListingUrl = regionName => mapsUrl(`/data/${regionName}.fqr`) // listing needs the /data/ part
+
+            const worldMapFallbackUrl = path => `/maps/fallback/${path}`
+
+            // For maps.black's sources setup. Formatted in the same way that maps.black does it.
+            const pmtilesUrl = path => `pmtiles://${window.location.origin}/${path}`
+
+            // parseFileName is passed in as a function, so that this can be used for pmtiles file names
+            // that are formatted in different ways.
+            function parsePmtilesFileNames(listing, validDataKeys, parseFileName) {
+                return listing.map(entry => {
+                    if (entry.type !== "file") {
+                            return
+                    }
+
+                    // A special case (which perhaps we should rename to conform with everything else)
+                    if (entry.name === TERRARIUM_NONE_PMTILES) {
+                        return {
+                            dataKey: DATA_KEYS.TERRARIUM,
+                            maxzoom: 0,
+                            date: "1970-01-01",
+                            fileName: entry.name,
+                            fallback: entry.fallback,
+                        }
+                    }
+
+                    // parse the file name according to the passed-in parsing function
+                    // (FQR and world map have slightly different file name formats)
+                    const {dataKey, date, zoomRange, extension, rest} = parseFileName(entry.name)
+
+                    if (
+                      dataKey    && validDataKeys.has(dataKey)                                  &&
+                      date       && date.match(/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]$/)  &&
+
+                      // zoomRange only applies for world map
+                      (!zoomRange || zoomRange.match(/^z[0-9][0-9]-z[0-9][0-9]$/))              &&
+
+                      extension === "pmtiles"                                                   &&
+                      rest.length === 0
+                    ) {
+                        // `undefined` is for FQRs
+                        const maxzoom = zoomRange ? Number(zoomRange.split("-")[1].split("z")[1]) : undefined
+
+                        return {
+                          dataKey,
+                          maxzoom,
+                          date,
+                          fileName: entry.name,
+                          fallback: entry.fallback,
+                        }
+                    }
+                })
+                .filter(Boolean)      // remove anything that isn't a properly formatted pmtiles file name
+            }
+
+            // Preferred files first (more recent date, etc). So if an implementer puts multiple in a directory
+            // (world or FQR) for whatever reason, we make the best choice. This also accounts for fallbacks.
+            function pmtilesPreferenceSort(a, b) {
+                // If the implementer chooses a CI value that is lower zoom than the fallback, we still want that
+                // CI value, so we first make sure that fallback is picked last.
+                const cmpFallback = !!a.fallback - !!b.fallback
+
+                const cmpNewest = b.date.localeCompare(a.date)
+
+                // maxzoom is optional, but if it is undefined (as is the case for FQRs) this will still return zero
+                const cmpHighZoom = (b.maxzoom > a.maxzoom) - (a.maxzoom > b.maxzoom)
+
+                // We prefer DATA_KEYS.IIABSAT to come before DATA_KEYS.S2 so we just sort it before everything else
+                const cmpIIAB = (b.dataKey === DATA_KEYS.IIABSAT) - (a.dataKey === DATA_KEYS.IIABSAT)
+
+                // We prefer DATA_KEYS.OSM to come before DATA_KEYS.NE so we just sort it before everything else
+                const cmpOSM = (b.dataKey === DATA_KEYS.OSM) - (a.dataKey === DATA_KEYS.OSM)
+
+                // Each comparison returns 1, 0, or -1. -1 still counts as non-zero for
+                // the || operator. The first non-zero comparison is the one we go with.
+                // This implements our preference.
+                return (cmpFallback || cmpNewest || cmpHighZoom || cmpIIAB || cmpOSM)
+            }
+
+            function validateMeta(regionName, meta) {
+                // some basic checks
+                if (!meta.bbox || meta.bbox.length != 4) {
+                    newDataFileAlert({
+                      fqrName: regionName,
+                      error: "Can't display this region",
+                      message: "Formatting error in meta.json: expecting bbox to be an array of four numbers.",
+                    })
+                    return false
+                }
+                if (meta.bbox[0] > 180 || meta.bbox[0] < -180 || meta.bbox[2] > 180 || meta.bbox[2] < -180) {
+                    newDataFileAlert({
+                      fqrName: regionName,
+                      error: "Can't display this region",
+                      message: "Error in meta.json: expecting bbox latitudes to be between -180 and 180.",
+                    })
+                    return false
+                }
+                if (meta.bbox[1] > 90 || meta.bbox[1] < -90 || meta.bbox[3] > 90 || meta.bbox[3] < -90) {
+                    newDataFileAlert({
+                      fqrName: regionName,
+                      error: "Can't display this region",
+                      message: "Error in meta.json: expecting bbox longitudes to be between -90 and 90.",
+                    })
+                    return false
+                }
+                if (meta.bbox[1] > meta.bbox[3]) {
+                    newDataFileAlert({
+                      fqrName: regionName,
+                      error: "Can't display this region",
+                      message: "Error in meta.json: bbox latitudes are out of order.",
+                    })
+                    return false
+                }
+                return true
+            }
+
+            function warnIncompleteRegion(pmtilesFiles, fqrName) {
+                const warning = "Missing data file"
+                if (!pmtilesFiles.satellite) {
+                    newDataFileAlert({
+                      fqrName,
+                      warning,
+                      message: "No valid satellite pmtiles file ('s2maps-sentinel2-2023' or 'iiab-sentinel2') found",
+                    })
+                }
+                if (!pmtilesFiles.vector) {
+                    newDataFileAlert({
+                      fqrName,
+                      warning,
+                      message: "No valid vector pmtiles file ('openstreetmap-openmaptiles') found",
+                    })
+                }
+                if (!pmtilesFiles.terrain) {
+                    newDataFileAlert({
+                      fqrName,
+                      warning,
+                      message: "No valid terrain pmtiles file ('terrarium') found",
+                    })
+                }
+            }
+
+            let fqRegionsControl
+            let worldMap = {}
+            worldMap.pmtilesFiles = (async () => {
+                const [mainDirList, mainError] = await homeDirListPromise
+                if (mainError) {
+                    console.error("Failed to load world map:", mainError)
+                    return {}
+                }
+                const [fallbackDirList, fallbackError] = await getJson('/maps/data/fallback/', false)
+                if (fallbackError) {
+                    console.error("Failed to load fallback pmtiles files:", fallbackError)
+                    // Don't bail out just yet. We might not be using fallbacks anyway, in which case why break
+                    // everything deliberately? If we are using them, it'll probably break naturally.
+                }
+
+                // Mark fallbacks so we can sort them properly (after normal files)
+                // and set the url correctly.
+                const combinedDirList = mainDirList.concat((fallbackDirList || []).map(entry => ({...entry, fallback: true})))
+
+                const pmtilesFiles = {}
+
+                parsePmtilesFileNames(combinedDirList, WORLD_FILE_CONFIGURABLE_DATA_KEYS, fileName => {
+                    // Each valid pmtiles file for the world map has the format:
+                    //
+                    // [dataKey].[date].[zoomRange].pmtiles
+                    //
+                    const [dataKey, date, zoomRange, extension, ...rest] = fileName.split(".")
+                    return {dataKey, date, zoomRange, extension, rest}
+                })
+                .filter(Boolean)      // remove anything that isn't a properly formatted pmtiles file name
+                .sort(pmtilesPreferenceSort)
+                .map(({dataKey, maxzoom, date, fileName, fallback}) => ({
+                    dataKey,
+                    date,
+                    fileName,
+                    maxzoom,
+                    fallback,
+                    url: fallback ? worldMapFallbackUrl(fileName) : mapsUrl(fileName),
+                }))
+                .forEach(({dataKey, date, maxzoom, fallback, fileName, url, sourceId}) => {
+                    // Note that the "category" makes sure that the world map has only has one satellite
+                    // source, even if both DATA_KEYS.IIABSAT and DATA_KEYS.S2 are found in the directory.
+                    // "vector", "satellite", or "terrain"
+                    const category = CATEGORY_FOR_DATA_KEY[dataKey]
+
+                    if (category in pmtilesFiles) {
+                        if (!fallback) {
+                            // pmtilesPreferenceSort puts our preferred files (newer, higher zoom, IIABSAT > S2)
+                            // first, so if there's already something added for this dataKey it has higher priority.
+                            newDataFileAlert({
+                              warning: `Extra pmtiles file for ${category}`,
+                              message: `The world map contains an unused pmtiles file: ${fileName}`,
+                            })
+                        }
+                    } else {
+                        pmtilesFiles[category] = {dataKey, url, maxzoom, sourceId}
                     }
                 })
 
-            function satelliteAvailable() {
-                // Full Quality Regions always have satellite
-                return Boolean(WORLD_MAP_SATELLITE_MAX_ZOOM || !!activeFQRegionName)
+                // Don't bother with `warnIncompleteRegion` for world map because the users were warned against
+                // messing with the /fallback directory. If we do decide to do it, make sure that missing terrain
+                // is an *error* rather than a warning because it breaks terrain for FQRs. Also if the user
+                // explicitly says no satellite, that shouldn't be a reported issue.
+
+                return pmtilesFiles
+            })()
+
+            // Query for the pmtiles file headers to get the "real" maxZoom. If any of the files
+            // don't match, resolve to `true` so that we know to reload the page.
+            worldMap.pmtilesFilesCorrected = (async () => {
+                const PMTiles = await PMTilesPromise
+                worldPmtilesFiles = await worldMap.pmtilesFiles
+                const headers = {}
+                let corrected = false
+
+                // Start all the header requests
+                for (category in worldPmtilesFiles) {
+                    headers[category] = (new PMTiles(worldPmtilesFiles[category].url))
+                      .getHeader()
+                      .catch(e => {
+                          // If there's a 404 or a bad pmtiles file we'll forget about
+                          // fixing it. This is a last ditch effort for bad data anyway.
+                          console.warn("Error getting pmtiles header to correct zoom levels", e)
+                          return null
+                      })
+                }
+
+                // Collect all the maxzooms from the headers as they resolve
+                for (category in worldPmtilesFiles) {
+                    // This function should only be run once, after the file names are parsed, and it should be the
+                    // only thing correcting the zoom levels, so we assume that the zoom level here came from the fname.
+                    const fnameMaxZoom = worldPmtilesFiles[category].maxzoom
+                    const header = await headers[category]
+
+                    if (header && header.maxZoom !== fnameMaxZoom) {
+                        worldPmtilesFiles[category].maxzoom = header.maxZoom
+
+                        corrected = true
+                        const fname = worldPmtilesFiles[category].url.split("/").slice(-1)[0]
+
+                        const correctedFname = fname.replace(
+                            /z[0-9]{2}\.pmtiles$/,
+                            "z" + header.maxZoom.toString().padStart(2, "0") + ".pmtiles"
+                        )
+                        newDataFileAlert({
+                          warning: "Incorrect zoom level in file name",
+                          message: `The file ${fname} has max zoom level ${header.maxZoom}, even though the file name implies max zoom level ${fnameMaxZoom}. You can correct this by renaming the file to match: ${correctedFname}`,
+                        })
+                    }
+                }
+
+                return corrected
+            })()
+
+            worldMap.dataKeys = (async () =>
+                // For convenience if we want an array of all dataKeys used in the world map
+                Object.values(await worldMap.pmtilesFiles).map(({dataKey}) => dataKey)
+            )()
+
+            const downloadedFQRegions = (async () => {
+                const [dirList, error] = await homeDirListPromise
+                if (error) {
+                    console.error("Failed to load Full Quality Regions:", error)
+                    return {regions: {}, count: 0}
+                }
+                regionNames = dirList
+                    .filter(entry => entry.type === "directory" && entry.name.endsWith('.fqr'))
+                    .map(entry => entry.name.slice(0, -4))
+                const regionInfo = await Promise.allSettled(
+                    regionNames.map(async regionName => {
+                        const metaPromise = (async () => {
+                            // Should we cache this? It will change less often, presumably, than a given FQR's bbox. Not impossible though.
+                            const [meta, error] = await getJson(`${regionMetaUrl(regionName)}`, false)
+                            if (error) {
+                                if (error.isNotFound) {
+                                    // TODO nov 2026 or so we can remove "recent IIAB update". This
+                                    // refers to the transition of adding the meta.json file to the fqr directory.
+                                    newDataFileAlert({
+                                      fqrName: regionName,
+                                      error: "Can't display this region",
+                                      message: `meta.json not found in ${regionName}.fqr. This might be because of an incomplete download.`,
+                                    })
+                                } else if (error.isJsonParse) {
+                                    newDataFileAlert({
+                                      fqrName: regionName,
+                                      error: "Can't display this region",
+                                      message: "There is a formatting error in meta.json.",
+                                    })
+                                } else {
+                                    newDataFileAlert({
+                                      fqrName: regionName,
+                                      error: "Can't display this region",
+                                      message: "There was an unknown error.",
+                                    })
+                                    console.error(`Failed to load meta.json for Full Quality Region ${regionName}:`, error)
+                                }
+                                return
+                            }
+                            return meta
+                        })()
+
+                        const listingPromise = (async () => {
+                            // Not going to cache because updating FQR data we hope is not so uncommon.
+                            const [listing, error] = await getJson(regionListingUrl(regionName), true)
+                            if (error) {
+                                console.error(`Failed to load Full Quality Region file listing: ${regionName}:`, error)
+                                return
+                            }
+                            return listing
+                        })()
+
+                        const [meta, listing] = await Promise.all([metaPromise, listingPromise])
+                        if (meta && listing) {
+                            return [regionName, {meta, listing}]
+                        }
+                    })
+                )
+
+                // At this point we're done making requests. We should have all of the data we need to set up our FQRs here.
+                //
+                // regions = {regionName: {meta, listing}, ...}
+                const regions = Object.fromEntries(
+                      regionInfo
+                      .map(res=>res.value)  // [regionName, {meta, listing}] (see above)
+                      .filter(Boolean)      // remove errors in getting meta or listing
+                      .map(([regionName, {meta, listing}]) => {
+                          if (!validateMeta(regionName, meta)) {
+                              return
+                          }
+
+                          const pmtilesFiles = {}
+
+                          parsePmtilesFileNames(listing, FQR_FILE_DATA_KEYS, fileName => {
+                              // Each valid pmtiles file in an FQR has the format:
+                              //
+                              // [dataKey].[date].pmtiles
+                              const [dataKey, date, extension, ...rest] = fileName.split(".")
+                              return {dataKey, date, extension, rest}
+                          })
+                          .sort(pmtilesPreferenceSort)
+                          .map(({dataKey, date, fileName}) => ({
+                              dataKey,
+                              date,
+                              fileName,
+                              url: regionUrl(regionName, fileName),
+                              sourceId: makeFqrSourceId(regionName, dataKey),
+                          }))
+                          .forEach(({dataKey, date, fileName, url, sourceId}) => {
+                              // Note that the "category" makes sure that the FQR only has one satellite source, even
+                              // if both DATA_KEYS.IIABSAT and DATA_KEYS.S2 are found in the directory.
+                              // "vector", "satellite", or "terrain"
+                              const category = CATEGORY_FOR_DATA_KEY[dataKey]
+
+                              if (category in pmtilesFiles) {
+                                  // pmtilesPreferenceSort puts our preferred files (newer, IIABSAT > S2) first, so if
+                                  // there's already something added for this dataKey it has higher priority.
+                                  newDataFileAlert({
+                                    fqrName: regionName,
+                                    warning: `Extra pmtiles file for ${category}`,
+                                    message: `This Full Quality Region contains an unused pmtiles file: ${fileName}`,
+                                  })
+                              } else {
+                                  pmtilesFiles[category] = {dataKey, url, sourceId}
+                              }
+                          })
+
+                          // For convenience if we want an array of all dataKeys used in this FQR
+                          const dataKeys = Object.values(pmtilesFiles).map(({dataKey}) => dataKey)
+
+                          const fqrData = meta.bbox[0] <= meta.bbox[2] ? {
+                            // if we're not crossing the antimeridian, `ui_bounds` and `render_bounds` are the same as `bbox`
+                            pmtilesFiles,
+                            dataKeys,
+                            bbox: meta.bbox,
+                            ui_bounds: meta.bbox,
+                            render_bounds: meta.bbox,
+                          } : {
+                            // if we are crossing the antimeridian, `ui_bounds` should add 360 to the east so that
+                            // east > west, and `render_bounds` should be the entire width of the world because
+                            // it's actually two partial regions on opposite sides of the map
+                            pmtilesFiles,
+                            dataKeys,
+                            bbox: meta.bbox,
+                            ui_bounds: [meta.bbox[0], meta.bbox[1], meta.bbox[2] + 360, meta.bbox[3]],
+                            render_bounds: [-179.99999999, meta.bbox[1], 180, meta.bbox[3]],
+                          }
+                          return [regionName, fqrData]
+                      })
+                      .filter(Boolean)      // remove errors in finishing setting up the region
+                )
+                for (regionName in regions) {
+                    const pmtilesFiles = regions[regionName].pmtilesFiles
+                    warnIncompleteRegion(pmtilesFiles, regionName)
+                }
+                // `count` is for succinctness later
+                return {regions, count: Object.keys(regions).length}
+            })()
+
+            // Here's the deal:
+            //
+            // For now we are not accommodating users who want satellite: none
+            // globally but who do want to see the satellite in their FQRs.
+            // In fact, this intersection of users is likely an empty set.
+            //
+            // Considering FQRs here would require that we wait until extracts.json
+            // loads, and then figure out whether satellite is allowed, and only
+            // then set the mapstyle. This causes some weird timing issues with
+            // how maps.black gets set up. We can work around all that, but it's
+            // not worth the extra complications (making a bunch of things async,
+            // etc).
+            //
+            // As such, we will simply say that satellite is not available if
+            // the user does not download it globally.
+
+            async function satelliteAvailable() {
+                // As of now, satellite is the one world map thing that an implementer can legitimately
+                // and explicitly skip. And (until we figure something out) if there is no world map
+                // satellite, we avoid showing the patches of FQR satellite.
+                const pmtilesFiles = await worldMap.pmtilesFiles;
+                return !!pmtilesFiles.satellite
             }
 
-            function terrainAvailable() {
+            async function terrainAvailable() {
+                // A user can choose "0-none" for terrain which gives them effectively no world terrain.
+                // However they can still have FQR terrain. So we return true if there is either a real
+                // world map terrain file or any FQRs. (TODO - check for missing terrain files in FQRs)
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
+
+                // Check this first to return faster if world map loads first
+                if (worldPmtilesFiles.terrain.maxzoom > 0) {
+                    return true
+                }
+
+                const fqrs = await downloadedFQRegions
+
                 // Full Quality Regions always have terrain
-                return Boolean(WORLD_MAP_TERRAIN_MAX_ZOOM || !!activeFQRegionName)
+                return !!fqrs.count
             }
 
-            function getAvailableStyles() {
+            async function getAvailableStyles() {
+                const _satelliteAvailable = await satelliteAvailable()
                 return [
                     STYLE_NATURAL,
                     STYLE_POLITICAL,
 
                     // Requires satellite tiles
-                    (satelliteAvailable()) ? STYLE_SATELLITE : null,
-                    (satelliteAvailable()) ? STYLE_HYBRID    : null,
+                    _satelliteAvailable ? STYLE_SATELLITE : null,
+                    _satelliteAvailable ? STYLE_HYBRID    : null,
                 ].filter(Boolean)
             }
 
-            function tryAvailableStyle(requestedStyle) {
-                const availableStyles = getAvailableStyles()
+            // If the user is on an invalid style or terrain status due to readHash, send them to a
+            // valid one instead. We don't want to do this in readHash (anymore) because (now that
+            // our setup process involves waiting for file listings to be read) it risks slowing
+            // down the page load process for the happy path. At worst a user should experience this
+            // correction only one time because it will correct the hash. After this, reload the
+            // page.
+            //
+            // Also, wait for the pmtiles file headers to be read and correct their maxZooms. Again, if
+            // any changes were made, reload the page. Unlike the above, this correction won't show up
+            // in the hash so it will happen every page load, which isn't great, but it will also
+            // instruct the implementer to fix this by renaming the files with the correct zoom levels.
+            //
+            // The reason we couple these two things together is that we only want to reload the
+            // page one time after checking everything.
+            //
+            // Also note that this only applies to the *page* load (not subsequent "map refreshes").
+            // After the page load, the user will not be able to switch to an invalid style or turn on
+            // terrain if it's unavailable. The zoom levels will also have been corrected so it will
+            // set up the map correctly next time a style is changed.
+            //
+            async function fixStyleOnStartup() {
+                const availableStyles = await getAvailableStyles()
+                let styleChanged = false
 
-                // See if the one we want is available
-                if (availableStyles.includes(requestedStyle)) {
-                    return requestedStyle
+                if (!availableStyles.includes(mapStyleChoice)) {
+                    // If the one we want is unavailable, go to a default:
+                    // STYLE_HYBRID if we have satellite, STYLE_NATURAL if we do not.
+                    if (availableStyles.includes(STYLE_HYBRID)) {
+                        mapStyleChoice = STYLE_HYBRID
+                    } else {
+                        mapStyleChoice = STYLE_NATURAL
+                    }
+                    styleChanged = true
                 }
 
-                // If the one we want is unavailable (or just a junk value someone
-                // typed into the hash), default to hybrid if we have satellite.
-                if (availableStyles.includes(STYLE_HYBRID)) {
-                    return STYLE_HYBRID
+                // If the user sets terrain to true via the hash, make sure terrain is actually available.
+                if (mb.terrain && !(await terrainAvailable())) {
+                    mb.terrain = mb.hillshade = false
+                    styleChanged = true
                 }
 
-                // Failing everything else, default to natural.
-                return STYLE_NATURAL
+                // If a pmtiles file was corrected via reading the header, we need to refresh the map with applyMapStyle
+                // so that it can be rebuilt with the correct maxzoom values.
+                if (await worldMap.pmtilesFilesCorrected) {
+                    styleChanged = true
+                }
+
+                if (styleChanged) {
+                    applyMapStyle()
+                }
             }
 
-            function applyMapStyle() {
+            function getMdbMapStyle() {
                 // The key is the `mapStyleChoice`, i.e. "natural", "political", etc, from the dropdown menu. (These are names specific to
                 // IIAB maps.)
                 //
                 // Both of these together point to a maps.black "mapstyle" which implies a maplibre style and data sources.
-                mb.mapstyle = {
+                return {
                     // Has nicely colored regions, and buildings
                     [STYLE_NATURAL]: "openstreetmap-openmaptiles/openfreemap/liberty",
 
@@ -776,12 +1464,23 @@
                     [STYLE_HYBRID]: "openstreetmap-openmaptiles/maps.black/hybrid-2023",
                     [STYLE_SATELLITE]: "raster/s2maps/2023",
                 }[mapStyleChoice]
-                console.log("setting to", mapStyleChoice, "i.e.", mb.mapstyle)
+            }
 
-                setUpMap() // The above will reset the map so we have to add controls and other things again. This also covers initial page load.
+            async function applyMapStyle() {
+                // Prevent too many reloads in quick succession that shows errors on the console
+                await until(mapStyleLoaded)
+
+                mb.mapstyle = getMdbMapStyle()
+
+                console.log("setting to", mapStyleChoice, "i.e.", mb.mapstyle, "and reloading the page")
+
+                setUpMap() // The above will reset the map so we have to add controls and other things again.
             }
 
             class MapsDotBlackStyleControl {
+                constructor(availableStyles) {
+                    this.availableStyles = availableStyles
+                }
                 onAdd(map) {
                     this._map = map;
                     this._container = document.createElement('div');
@@ -799,7 +1498,7 @@
                         [STYLE_SATELLITE]: "&#x1F4E1;",
                         [STYLE_HYBRID]: "&#x1F4E1;+",
                     }
-                    const styleOptions = getAvailableStyles().map(style =>
+                    const styleOptions = this.availableStyles.map(style =>
                         `<option
                            title="${styleTitles[style]}"
                            value="${style}"
@@ -842,104 +1541,621 @@
                 }
             }
 
-            // This button brings us back from a Full Quality Region to the full world map
-            class ReturnFromRegionControl {
+            class FQRegionsControl {
+                constructor(startWithDrawMode) {
+                    this.startWithDrawMode = startWithDrawMode
+                }
                 onAdd(map) {
                     this._map = map;
                     this._container = document.createElement('div');
-                    const button = document.createElement('button');
-                    button.type = "button"
-                    button.title = "Return to world map"
-                    button.innerHTML = "&#8617;&#65039;" // curved arrow
-                    this._container.appendChild(button)
+
+                    this.setTerraDrawInstance()
+
+                    this.drawButton = document.createElement('button');
+                    this.drawButton.type = "button"
+                    this.drawButton.title = "Select region for download"
+
+                    // https://github.com/watergis/maplibre-gl-terradraw/blob/v1.0.1/src/scss/maplibre-gl-terradraw.scss#L123
+                    const terradrawDownloadIcon = 'data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20height%3D%2224px%22%20viewBox%3D%220%20-960%20960%20960%22%20width%3D%2224px%22%20fill%3D%22%235f6368%22%3E%3Cpath%20d%3D%22M480-320%20280-520l56-58%20104%20104v-326h80v326l104-104%2056%2058-200%20200ZM240-160q-33%200-56.5-23.5T160-240v-120h80v120h480v-120h80v120q0%2033-23.5%2056.5T720-160H240Z%22%2F%3E%3C%2Fsvg%3E'
+
+                    this.drawButton.style.background = `url('${terradrawDownloadIcon}')`
+                    this.drawButton.style['background-repeat'] = 'no-repeat'
+                    this.drawButton.style['background-position'] = 'center'
+                    this.drawButton.style['background-size'] = '90%'
+                    this.drawButton.onclick = this.toggleDrawMode.bind(this)
+
+                    this.deleteButton = document.createElement('button');
+                    this.deleteButton.type = "button"
+                    this.deleteButton.title = "Choose region to delete"
+                    this.deleteButton.innerHTML = "&#128465;&#65039;" // wastebasket
+                    this.deleteButton.onclick = this.toggleDeleteMode.bind(this)
+
+                    this._container.appendChild(this.drawButton)
+                    this._container.appendChild(this.deleteButton)
+
                     this._container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
                     this._container.style = 'cursor: pointer;'
-                    this._container.onclick = () => {
-                        const [min_lon, min_lat, max_lon, max_lat] = downloadedFQRegions[activeFQRegionName].bbox
 
-                        // First we kick off a zoom animation to a view focusing on the region, zoomed out a bit more than when we entered it.
-                        mb.map.setMaxBounds() // untether us from the bounds first so we can zoom out further
-                        mb.map.fitBounds(
-                            [[min_lon - 0.5, min_lat - 0.5], [max_lon + 0.5, max_lat + 0.5]],
-                            {speed: 1.75}, // a little slower than the Delete button, but a little faster than the default
-                        )
-
-                        // Then we create a handler that gets called once the zoom animation is complete.
-                        // (We don't have to worry about removing this handler. applyMapStyle will refresh
-                        // the map and wipe everthing.)
-                        mb.map.on('moveend', () => {
-                            // Unset the Full Quality Region, i.e. go back to the full-sized map
-                            activeFQRegionName = ""
-
-                            // As we exit from a Full Quality Region, we have to disable things that may not be available in the full-sized map.
-                            // (This sucks and a better organization of the code would prevent this.)
-                            mb.terrain = mb.hillshade = mb.terrain && terrainAvailable()
-                            mapStyleChoice = tryAvailableStyle(mapStyleChoice)
-
-                            applyMapStyle()
-                        })
+                    // A lot of the FQR managing logic is encapsulated in this control now.
+                    // For simplicity, lets always keep it around, but hide it if we don't
+                    // want the user to edit anything.
+                    if (!REGION_DOWNLOADER_ENABLED) {
+                        this._container.style['display'] = 'none'
                     }
+
+                    this.DELETE_MODE = 'delete'
+                    this.DRAW_MODE = 'draw'
+                    this.OFF_MODE = 'off'
+                    this._mode = this.OFF_MODE
+
+                    this.ACTIVE_COLOR = '#fbc412' // the "active" color on the old terraDraw control
+                    this.INACTIVE_COLOR = ''
+
+                    this.setupDownloaderUI()
+                    if (this.startWithDrawMode) {
+                        this.setDrawMode()
+                    }
+
                     return this._container
                 }
+                setTerraDrawInstance() {
+                    // We only need the controller for the terraDrawInstance. We don't want the
+                    // controller's UI anymore (we were contorting it for our needs, it's not
+                    // their fault).
+                    //
+                    // We could of course just get the terraDraw library directly:
+                    //
+                    // https://github.com/JamesLMilner/terra-draw/blob/main/guides/3.ADAPTERS.md
+                    //
+                    // But it works fine as it is.
+                    this._drawControl = new MaplibreTerradrawControl.MaplibreTerradrawControl({
+                        modes: [
+                            'rectangle',
+                        ],
+                        open: true,
+                    });
+                    mb.map.addControl(this._drawControl, 'top-left');
+                    this._drawControl.controlContainer.style['display'] = 'none'
 
+                    this._terraDrawInstance = this._drawControl.getTerraDrawInstance()
+                }
                 onRemove() {
                     this._container.parentNode.removeChild(this._container);
                     this._map = undefined;
                 }
-            }
+                isDeleteModeActive() {
+                    return this._mode === this.DELETE_MODE
+                }
+                toggleDeleteMode() {
+                    if (this._mode === this.DELETE_MODE) {
+                        this.setOffMode()
+                    } else {
+                        this.setDeleteMode()
+                    }
+                }
+                toggleDrawMode() {
+                    if (this._mode === this.DRAW_MODE) {
+                        this.setOffMode()
+                    } else {
+                        this.setDrawMode()
+                    }
+                }
+                endDeleteMode() {
+                    if (this._mode === this.DELETE_MODE) {
+                        this.setOffMode()
+                    }
+                }
 
-            class DeleteFQRegionControl {
-                onAdd(map) {
+                // TODO - Close the popups as appropriate when we switch modes.
+                // This would require moving more code.
+                setDeleteMode() {
+                    this._mode = this.DELETE_MODE
 
-                    this._map = map;
-                    this._container = document.createElement('div');
-                    const button = document.createElement('button');
-                    button.type = "button"
-                    button.title = "Delete this region"
-                    button.innerHTML = "&#128465;&#65039;" // wastebasket
-                    this._container.appendChild(button)
-                    this._container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
-                    this._container.style = 'cursor: pointer;'
-                    this._container.onclick = () => {
-                        const [min_lon, min_lat, max_lon, max_lat] = downloadedFQRegions[activeFQRegionName].bbox
+                    this._terraDrawInstance.setMode('default') // I think this basically turns it off
+                    this._terraDrawInstance.clear();
+                    mb.map.getCanvas().style.cursor = 'crosshair'
+                    this.deleteButton.style['background-color'] = this.ACTIVE_COLOR
+                    this.drawButton.style['background-color'] = this.INACTIVE_COLOR
+                }
+                setDrawMode() {
+                    // Rectangles sometimes wrap around the world in globe mode.
+                    // If the user turns on this control in globe mode, we should
+                    // instead turn off globe mode and turn draw mode on as soon
+                    // as we refresh the map.
+                    if (!mb.globe) {
+                        this._mode = this.DRAW_MODE
 
-                        // Zoom out to view the region so that the delete popup is well placed
-                        mb.map.fitBounds([[min_lon, min_lat], [max_lon, max_lat]], {maxDuration: 2000, speed: 5})
-                        const center = [
-                            min_lon + (max_lon - min_lon) / 2,
-                            min_lat + (max_lat - min_lat) / 2,
-                        ]
+                        this._terraDrawInstance.setMode('rectangle') // This sets the cursor to a crosshair
+                        this.drawButton.style['background-color'] = this.ACTIVE_COLOR
+                        this.deleteButton.style['background-color'] = this.INACTIVE_COLOR
+                    } else {
+                        mb.globe = false
+                        setUpMap({startFQRegionsControlWithDrawMode: true})
+                    }
+                }
+                setOffMode() {
+                    this._mode = self.OFF_MODE
 
-                        const deleteCommand = document.createElement('div');
-                        const deleteCommandString = `sudo {{ tile_extract.working_dir }}/tile-extract.py delete ${activeFQRegionName}`
-                        deleteCommand.innerHTML = `<pre
-                              style="font-size:0.8em; background-color:#DDD; padding:1em; border-style:dashed; border-color:#FFF; border-width:2px; white-space: pre-wrap; word-wrap: break-word; line-height:1em;"
-                              onclick="window.getSelection().selectAllChildren(this)"
-                          >${deleteCommandString}</pre>`
+                    this._terraDrawInstance.setMode('default') // I think this basically turns it off
+                    this._terraDrawInstance.clear();
+                    mb.map.getCanvas().style.cursor = ''
+                    this.deleteButton.style['background-color'] = this.INACTIVE_COLOR
+                    this.drawButton.style['background-color'] = this.INACTIVE_COLOR
+                }
 
-                        const popupContainer = document.createElement('div');
-                        popupContainer.innerHTML = `
-                            <h1>Delete this region</h1>
+                // Given the bbox, give a file size estimate. We will start with something
+                // very crude, and we can refine it over time if it is requested.
+                getEstimates(wrappedBounds) {
+                    const EARTH_CIRCUMFERENCE = 40_000
+
+                    const latDiffToKm = latDiff => Math.abs((latDiff / 360) * EARTH_CIRCUMFERENCE)
+                    const lngDiffToKm = (lngDiff, north, south) => {
+                        const kmsAtEquator = (lngDiff / 360) * EARTH_CIRCUMFERENCE
+
+                        // in reality this is more of a calculus problem but hopefully a simple
+                        // halfway point between north and south boundaries works for an estimate.
+                        const latFactor = Math.cos(Math.PI * (((south + north) / 2) / 180))
+
+                        return Math.abs(kmsAtEquator * latFactor)
+                    }
+
+                    const latDiff = wrappedBounds.getSouth() - wrappedBounds.getNorth()
+                    const lngDiff = wrappedBounds.getEast() < wrappedBounds.getWest() ?
+                        wrappedBounds.getEast() - wrappedBounds.getWest() + 360 :
+                        wrappedBounds.getEast() - wrappedBounds.getWest()
+
+                    const kmHeight = latDiffToKm(latDiff)
+                    const kmWidth = lngDiffToKm(
+                        lngDiff, wrappedBounds.getNorth(), wrappedBounds.getSouth(),
+                    )
+                    // areaEstimate is named thus because it uses a rough equation to calculate.
+                    // Good enough for file size estimates.
+                    const areaEstimate = kmWidth * kmHeight
+
+                    // The following is my vibes-oriented estimate. I put in fractional exponents because
+                    // I thought there would be curve to the numbers, particularly with urban centers being
+                    // smaller percentage as areas grow. From there I tweaked numbers until it seemed to
+                    // fit. That's as deep as this analysis goes. Even with all of this, it gives some bad
+                    // estimates.
+
+                    // A convenient figure to play with. The minimum is 10km x 10km because that seems
+                    // to be roughly the smallest bit of map that you can download.
+                    const areaPer100sqkm = Math.max(areaEstimate, 10 * 10) / (10 * 10)
+
+                    const water = (areaPer100sqkm ** 1) * 0.023 + 2
+                    const ruralLo = (areaPer100sqkm ** .9) * 0.2 + 3.4
+                    const ruralHi = ruralLo * 3
+
+                    const urbanLo = (areaPer100sqkm ** .55) * 8.4
+                    const urbanHi = urbanLo * 1.5
+
+                    // Rural becomes less relevant at big distances. Seems like urban areas within the
+                    // land do have an effect, but we'll dampen it.
+                    const landLo = ruralLo
+                    const landHi = (ruralHi + urbanHi) / 2
+
+                    // Probably even if it's just one dimension, it will inevitably contain some rural areas
+                    if (kmWidth < 500 && kmHeight < 500) {
+                        return {water, ruralLo, ruralHi, urbanLo, urbanHi}
+                    } else {
+                        return {water, landLo, landHi}
+                    }
+                }
+
+                setupDownloaderUI() {
+                    const thisControl = this
+                    let downloadPopup = null
+                    function removePopup() {
+                        if (downloadPopup) {
+                            downloadPopup.remove()
+                            downloadPopup = null
+                        }
+                    }
+                    function removeOtherRectangles(id) {
+                        for (let feature of thisControl._drawControl.getFeatures().features) {
+                            if (feature.id !== id) {
+                                thisControl._terraDrawInstance.removeFeatures([feature.id])
+                            }
+                        }
+                    }
+                    thisControl._terraDrawInstance.on("change", (ids, type) => {
+                        if (type === "create") {
+                            // We're starting to create a new rectangle. Delete other rectangles on the map.
+                            // Not sure why ids would contain more than one, but at worst we'll
+                            // delete whatever extra stuff that might be there.
+                            removeOtherRectangles(ids[0])
+                            removePopup()
+                        }
+                    })
+                    thisControl._terraDrawInstance.on("finish", (id, context) => {
+                        if (context.mode !== "rectangle" || context.action !== "draw") {
+                          // Confirm expected values. I don't know why it would be anything else
+                          // but I'm not totally familiar with terraDraw.
+                          return
+                        }
+
+                        // Remove any other rectangles. They *shouldn't* be here in the first place,
+                        // but again this system is unfamiliar so just in case I make sure we're in
+                        // a familiar state. And then, we select the remaining one which by
+                        // elimination should be the one we just finished.
+                        removeOtherRectangles(id)
+                        removePopup()
+
+                        // We assume that the library is doing its job and it's a rectangle
+                        const rectangle = thisControl._drawControl.getFeatures().features[0]
+                        const shape = rectangle.geometry.coordinates[0]
+
+                        // A small note about the 180/-180 longitude border:
+                        //
+                        // I was initially afraid that this approach would lead to a bug if the selected region crossed
+                        // longitude of 180 (which is the same as -180). Let's say 170 on the west to -175 on the east.
+                        // Usually the western edge of the bounding box has the smallest longitude, but not when we are
+                        // crossing 180/-180.
+                        //
+                        // However, it seems as though this plugin accounts for that. If the current center of the
+                        // map *view* is to the west of 180/-180, then the longitudes of this bounding box would be
+                        // expressed as 170, 185. If the map view center is moved east of 180/-180, then longitudes of the
+                        // the bounding box would be expressed as -190, -175.
+                        //
+                        // Therefore, the min/max sorting should work as intended even if the bounding box straddles the
+                        // 180/-180 line. Furthermore, a lot of the downstream headaches with displaying regions go away.
+                        //
+                        // That said, when we pass these coordinates to the downloader tool, we "wrap" the numbers at
+                        // -180/180. We avoid my initial concern (above) by preserving the order of the coordinates.
+                        const lats = shape.map( ([lon, lat]) => lat)
+                        const lons = shape.map( ([lon, lat]) => lon)
+
+                        // As returned by the drawing tool. Useful for finding coordinates in the UI.
+                        const drawnBounds = new maplibregl.LngLatBounds([
+                          [Math.min.apply(null, lons), Math.min.apply(null, lats)],
+                          [Math.max.apply(null, lons), Math.max.apply(null, lats)],
+                        ])
+
+                        // With longitude within (-180 + epsilon, 180). Useful for passing to the downloader tool.
+                        const wrappedBounds = (() => {
+                            // Convert from the UI's coordinate system to our standard -180 to 180 longitude.
+                            if (drawnBounds.getEast() - drawnBounds.getWest() >= 360) {
+                                // If we naively wrap() after the user draws a region that covers *more* than the
+                                // width of the world, we would lose information and get the wrong region. Instead, if
+                                // the user does this, we'll more deliberately select the whole width of the world.
+                                return new maplibregl.LngLatBounds([
+                                  [-179.99999999, drawnBounds.getSouth()],
+                                  [180, drawnBounds.getNorth()],
+                                ])
+                            } else {
+                                return new maplibregl.LngLatBounds([
+                                  drawnBounds.getSouthWest().wrap(),
+                                  drawnBounds.getNorthEast().wrap(),
+                                ])
+                            }
+                        })()
+
+                        const downloadNameInput = document.createElement('input');
+                        downloadNameInput.style = "display: block; margin-bottom: 1em;"
+
+                        function updateName () {
+                            const cleanedName = downloadNameInput.value.slice(0, 35).toLowerCase().replace(/[^a-z0-9]+/g, "_")
+                            downloadNameInput.value = cleanedName
+                            downloadCommand.set(cleanedName)
+                            nameNextButton.set()
+                        }
+                        // be as annoying and cover as many bases as I can
+                        downloadNameInput.onkeydown = downloadNameInput.onpaste = downloadNameInput.onchange = updateName
+
+                        downloadNameInput.onkeyup = e => {
+                            updateName() // because onkeydown happens before the new value is actually set
+                            if (e.key === "Enter") {
+                                trySubmitRegionName()
+                            }
+                        }
+
+                        function popupButton(textContent, onclick) {
+                            const button = document.createElement('button')
+                            button.textContent = textContent
+                            button.onclick = onclick
+                            button.className = "maplibregl-ctrl maplibregl-ctrl-group" // happens to look good
+                            button.style = "padding-left: 5px;padding-right: 5px; margin: 5px; text-align: center; cursor: pointer;"
+                            return button
+                        }
+
+                        const nameBackButton = popupButton("Back", () => {
+                            // show popupRegionFileSize, hide popupRegionName
+                            popupRegionName.style = "display: none;"
+                            popupRegionFileSize.style = ""
+                        })
+
+                        const commandBackButton = popupButton("Back", () => {
+                            // show popupRegionName, hide popupRegionCommand
+                            popupRegionCommand.style = "display: none;"
+                            popupRegionName.style = ""
+                        })
+
+                        const doneButton = popupButton("Done", () => {
+                            this.setOffMode();
+                            removePopup();
+                        })
+                        const nameCancelButton = popupButton("Cancel", () => {
+                            this.setOffMode();
+                            removePopup();
+                        })
+                        const fileSizeCancelButton = popupButton("Cancel", () => {
+                            this.setOffMode();
+                            removePopup();
+                        })
+
+                        const fileSizeNextButton = popupButton("Next", () => {
+                            // show popupRegionName, hide popupRegionFileSize
+                            popupRegionFileSize.style = "display: none;"
+                            popupRegionName.style = ""
+                        })
+
+                        const nameNextButton = popupButton("", trySubmitRegionName)
+
+                        nameNextButton.set = function() {
+                            if (downloadNameInput.value.length > 0) {
+                                this.innerHTML = "Next"
+                            } else {
+                                this.innerHTML = "<span style='color: #888'>Next</span>"
+                            }
+                        }
+                        nameNextButton.set()
+
+                        const downloadCommand = document.createElement('div');
+                        downloadCommand.set = function(downloadName) {
+                            const [[min_lon, min_lat], [max_lon, max_lat]] = wrappedBounds.toArray()
+                            const downloadCommandString = `sudo {{ maps_tools.tile_extract.working_dir }}/tile-extract.py extract ${downloadName} ${min_lon},${min_lat},${max_lon},${max_lat}`
+                            this.innerHTML = `<pre
+                                style="font-size:0.8em; background-color:#DDD; padding:1em; border-style:dashed; border-color:#FFF; border-width:2px; white-space: pre-wrap; word-wrap: break-word; line-height:1em;"
+                                onclick="window.getSelection().selectAllChildren(this)"
+                            >${downloadCommandString}</pre>`
+                        }
+
+                        const estimates = this.getEstimates(wrappedBounds)
+
+                        // Display a number of MB in a nice way (as GB if > 1000). Since it's
+                        // such a rough estimate, only give one significant figure.
+                        const dispMB = num => {
+                            const extraDigits = Math.floor(Math.log10(num))
+                            const rounded = Math.round(num / (10 ** extraDigits)) * 10 ** extraDigits
+
+                            if (rounded < 1000) {
+                                return `${rounded}MB`
+                            }
+                            return `${rounded / 1000}GB`
+                        }
+
+                        // In case the range ends up being the same string representation of a
+                        // file size twice, just show the one number. Otherwise display as a range
+                        const dispMBRange = (num1, num2) => {
+                            const disp1 = dispMB(num1)
+                            const disp2 = dispMB(num2)
+                            if (disp1 === disp2) {
+                                return disp1
+                            }
+                            return `${disp1} - ${disp2}`
+                        }
+
+                        let estimateList = `
+                              <li>Water: <b>${dispMB(estimates.water)}</b></li>
+                        `
+                        if (estimates.ruralLo) {
+                            estimateList += `
+                                  <li>Rural areas: <b>${dispMBRange(estimates.ruralLo, estimates.ruralHi)}</b></li>
+                            `
+                        }
+                        if (estimates.urbanLo) {
+                            estimateList += `
+                                  <li>Urban areas: <b>${dispMBRange(estimates.urbanLo, estimates.urbanHi)}</b></li>
+                            `
+                        }
+                        if (estimates.landLo) {
+                            estimateList += `
+                                  <li>Land: <b>${dispMBRange(estimates.landLo, estimates.landHi)}</b></li>
+                            `
+                        }
+
+                        const popupRegionFileSize = document.createElement('div');
+                        popupRegionFileSize.innerHTML = `
+                            <h1>Download Region</h1>
+                            <h2>Estimated File Size</h2>
+                            <p>
+                              A <i>rough estimate</i> of the download size of this region depends on what it contains:
+                            </p>
+
+                            <ul>
+                              ${estimateList}
+                            </ul>
+
+                            <p>
+                              You will see an accurate file size before download begins.
+                            </p>
+                        `
+                        popupRegionFileSize.appendChild(fileSizeNextButton)
+                        popupRegionFileSize.appendChild(fileSizeCancelButton)
+
+                        const popupRegionName = document.createElement('div');
+                        popupRegionName.style = "display: none;"
+                        popupRegionName.innerHTML = `
+                            <h1>Download Region</h1>
+                            <h2>Pick A Name</h2>
+                            <p>
+                              Choose a name for this region <i>(lower case letters, numbers, and _ only)</i>
+                            </p>
+                        `
+                        function trySubmitRegionName() {
+                            if (downloadNameInput.value.length > 0) {
+                                popupRegionCommand.style = "" // show popupRegionCommand
+                                popupRegionName.style = "display: none;"
+                                updateName() // for good measure. we want to avoid them inputting a destructive command!
+                            }
+                        }
+
+                        popupRegionName.appendChild(downloadNameInput)
+                        popupRegionName.appendChild(nameNextButton)
+                        popupRegionName.appendChild(nameBackButton)
+                        popupRegionName.appendChild(nameCancelButton)
+
+                        const popupRegionCommand = document.createElement('div');
+                        popupRegionCommand.style = "display: none;"
+                        popupRegionCommand.innerHTML = `
+                            <h1>Download Region</h1>
+                            <h2>Final Step</h2>
                             <ul>
                               <li>Click below to select text</li>
                               <li>Copy text</li>
                               <li>Paste and run in a terminal logged into your Internet-in-a-Box</li>
-                              <li>When it is done deleting, reload this page</li>
+                              <li>When it is done downloading, reload this page</li>
                             </ul>
                         `
-                        popupContainer.appendChild(deleteCommand)
+                        popupRegionCommand.appendChild(downloadCommand)
+                        popupRegionCommand.appendChild(doneButton)
+                        popupRegionCommand.appendChild(commandBackButton)
 
-                        const deletePopup = new maplibregl.Popup()
-                            .setLngLat(center)
+                        const popupContainer = document.createElement('div');
+                        popupContainer.appendChild(popupRegionFileSize)
+                        popupContainer.appendChild(popupRegionName)
+                        popupContainer.appendChild(popupRegionCommand)
+
+                        downloadPopup = new maplibregl.Popup({closeOnClick: false, closeButton: false})
+                            .setLngLat(drawnBounds.getCenter())
                             .setDOMContent(popupContainer)
                             .addTo(mb.map);
-                        }
+                    })
+                }
+                async onClickDeleteRegion(regionName) {
+                    const fqrs = await downloadedFQRegions
+                    const [min_lon, min_lat, max_lon, max_lat] = fqrs.regions[regionName].ui_bounds
+
+                    // Zoom out to view the region so that the delete popup is well placed
+                    const fqrWidth = max_lon - min_lon
+                    const fqrHeight = max_lat - min_lat
+                    mb.map.fitBounds([
+                      [min_lon - (fqrWidth / 4), min_lat - (fqrHeight / 4)],
+                      [max_lon + (fqrWidth / 4), max_lat + (fqrHeight / 4)],
+                    ], {maxDuration: 4000, speed: 2.5})
+                    const center = [
+                        min_lon + (max_lon - min_lon) / 2,
+                        min_lat + (max_lat - min_lat) / 2,
+                    ]
+
+                    const deleteCommand = document.createElement('div');
+                    const deleteCommandString = `sudo {{ maps_tools.tile_extract.working_dir }}/tile-extract.py delete ${regionName}`
+                    const deleteCommandStyle = [
+                        "font-size: 0.8em;",
+                        "background-color: #DDD;",
+                        "padding: 1em;",
+                        "border-style: dashed;",
+                        "border-color:#FFF;",
+                        "border-width:2px;",
+                        "white-space: pre-wrap;",
+                        "word-wrap: break-word;",
+                        "line-height:1em;",
+                    ].join(" ")
+                    deleteCommand.innerHTML = `<pre
+                        style="${deleteCommandStyle}"
+                        onclick="window.getSelection().selectAllChildren(this)"
+                      >${deleteCommandString}</pre>`
+
+                    const popupContainer = document.createElement('div');
+                    popupContainer.innerHTML = `
+                        <h1>Delete this region</h1>
+                        <ul>
+                          <li>Click below to select text</li>
+                          <li>Copy text</li>
+                          <li>Paste and run in a terminal logged into your Internet-in-a-Box</li>
+                          <li>When it is done deleting, reload this page</li>
+                        </ul>
+                    `
+                    popupContainer.appendChild(deleteCommand)
+
+                    const deletePopup = new maplibregl.Popup()
+                        .setLngLat(center)
+                        .setDOMContent(popupContainer)
+                        .addTo(mb.map);
+                }
+            }
+
+            class DataAlertsControl {
+                onAdd(map) {
+                    this._map = map;
+                    this._container = document.createElement('div');
+                    this._container.className = 'maplibregl-ctrl maplibregl-ctrl-group';
+
+                    this.alertsButton = document.createElement('button');
+                    this.alertsButton.type = "button"
+                    this.alertsButton.title = "List FQR alerts"
+                    this.alertsButton.innerHTML = "&#10071;" // exclamation
+                    this.alertsButton.onclick = this.toggleAlerts.bind(this)
+                    this._container.appendChild(this.alertsButton)
+
+                    this.alerts = document.createElement('div');
+                    this.alerts.style['display'] = 'none'
+                    this.alerts.onclick = this.toggleAlerts.bind(this)
+
+                    this._container.appendChild(this.alerts)
+
+                    this.handleDisplay()
+
                     return this._container
                 }
-
                 onRemove() {
                     this._container.parentNode.removeChild(this._container);
                     this._map = undefined;
+                }
+                toggleAlerts() {
+                    if (this.alerts.style['display'] === 'none') {
+                        this.alerts.style['display'] = ''
+                        this.alertsButton.style['display'] = 'none'
+                    } else {
+                        this.alerts.style['display'] = 'none'
+                        this.alertsButton.style['display'] = ''
+                    }
+                }
+                setupAlerts() {
+                    this.alerts.style['overflow-y'] = 'scroll';
+                    this.alerts.style['max-height'] = '50vh';
+                    this.alerts.style['padding'] = '20px';
+
+                    this.alerts.innerHTML = "<h1>Map Data File Issues</h1>"
+
+                    for (let [fqrName, fqrAlerts] of Object.entries(dataFileAlerts)) {
+                        this.alerts.innerHTML += `<h2>${fqrName}</h2>`
+                        this.alerts.innerHTML += `<ul>`
+                        for (let dfAlert of fqrAlerts) {
+                            let alertHeader
+                            if (dfAlert.warning) {
+                                alertHeader = `Warning: ${dfAlert.warning}`
+                            } else if (dfAlert.error) {
+                                alertHeader = `Error: ${dfAlert.error}`
+                            } else {
+                                alertHeader = "Alert"
+                                console.warn("Invalid fqr alert type")
+                            }
+                            this.alerts.innerHTML += `<li><b>${alertHeader}</b><br>${dfAlert.message}<br></li>`
+                        }
+                        this.alerts.innerHTML += `</ul>`
+                    }
+                }
+
+                handleDisplay() {
+                    if (!REGION_DOWNLOADER_ENABLED) {
+                        return
+                    }
+
+                    this.alertsButton.style['display'] = 'none';
+                    (async () => {
+                        // After FQRs are loaded, show the button if there are errors
+
+                        // In the future we may want to rebuild this every time we add a new alert but this will be fine so
+                        // long as we add the data warninsg within these two parts of the code:
+                        await downloadedFQRegions
+                        await worldMap.pmtilesFilesCorrected
+
+                        if (Object.keys(dataFileAlerts).length) {
+                            this.alertsButton.style['display'] = ''
+                            this.setupAlerts()
+                        }
+                    })()
                 }
             }
 
@@ -1099,7 +2315,7 @@
                 maplibregl,
                 zoom: MAX_SEARCH_RESULT_ZOOM,
                 flyTo: {
-                    maxZoom: MAX_SEARCH_RESULT_ZOOM,
+                    maxZoom: MAX_SEARCH_RESULT_ZOOM, // TODO what is maxZoom? should it be maxzoom? or zoom?
                 },
                 popup: true,
                 limit: getMaxSearchResults(),
@@ -1228,339 +2444,139 @@
                 originalGeocoderRenderNoResults = geocoder._renderNoResults.bind(geocoder)
             }
             const scaleControl = new maplibregl.ScaleControl()
-            drawControl = new MaplibreTerradrawControl.MaplibreTerradrawControl({
-                modes: [
-                    'rectangle',
-                ],
-                open: true,
-            });
 
-            // separating this because it's just so much
-            function setUpFQRegionDownloader() {
-                if (downloadedFQRegions !== null && !!activeFQRegionName && (activeFQRegionName in downloadedFQRegions)) {
-                    mb.map.addControl(new DeleteFQRegionControl(), 'top-left');
-                    return
-                }
+            async function setUpMap({startFQRegionsControlWithDrawMode} = {}) {
+                // TODO (maybe?) use a maps-dot-black "on add map" callback instead, if such a thing exists.
+                // The problem is that at on creation, mb doesn't immediately contain a map.
+                // NOTE mapStyleLoaded happens much later than mapStylePresent.
+                // until(mapStylePresent) seems to be sufficient.
+                await until(mapStylePresent, 100)
 
-                mb.map.addControl(drawControl, 'top-left');
-
-                terraDrawInstance = drawControl.getTerraDrawInstance()
-                const drawControlButton = drawControl
-                    .controlContainer
-                    .getElementsByClassName("maplibregl-terradraw-add-rectangle-button")[0]
-
-                // Keep the rectangle functionality but change it to the download button.
-                // From the perspective of a user of this app, this is a download tool.
-                drawControlButton.classList.remove("maplibregl-terradraw-add-rectangle-button");
-                drawControlButton.classList.add("maplibregl-terradraw-download-button");
-                drawControlButton.title = "Select region for download"
-
-                let downloadPopup = null
-                function removePopup() {
-                    if (downloadPopup) {
-                        downloadPopup.remove()
-                        downloadPopup = null
-                    }
-                }
-                function removeOtherRectangles(id) {
-                    for (feature of drawControl.getFeatures().features) {
-                        if (feature.id !== id) {
-                            terraDrawInstance.removeFeatures([feature.id])
-                        }
-                    }
-                }
-                terraDrawInstance.on("change", (ids, type) => {
-                    if (type === "create") {
-                        // We're starting to create a new rectangle. Delete other rectangles on the map.
-                        // Not sure why ids would contain more than one, but at worst we'll
-                        // delete whatever extra stuff that might be there.
-                        removeOtherRectangles(ids[0])
-                        removePopup()
-                    }
-                })
-                terraDrawInstance.on("finish", (id, context) => {
-                    if (context.mode !== "rectangle" || context.action !== "draw") {
-                      // Confirm expected values. I don't know why it would be anything else
-                      // but I'm not totally familiar with terraDraw.
-                      return
-                    }
-
-                    // Remove any other rectangles. They *shouldn't* be here in the first place,
-                    // but again this system is unfamiliar so just in case I make sure we're in
-                    // a familiar state. And then, we select the remaining one which by
-                    // elimination should be the one we just finished.
-                    removeOtherRectangles(id)
-                    removePopup()
-
-                    // We assume that the library is doing its job and it's a rectangle
-                    const rectangle = drawControl.getFeatures().features[0]
-                    const shape = rectangle.geometry.coordinates[0]
-
-                    // A small note about the 180/-180 longitude border:
-                    //
-                    // I was initially afraid that this approach would lead to a bug if the selected region crossed
-                    // longitude of 180 (which is the same as -180). Let's say 170 on the west to -175 on the east.
-                    // Usually the western edge of the bounding box has the smallest longitude, but not when we are
-                    // crossing 180/-180.
-                    //
-                    // However, it seems as though this plugin accounts for that. If the current center of the
-                    // map *view* is to the west of 180/-180, then the longitudes of this bounding box would be
-                    // expressed as 170, 185. If the map view center is moved east of 180/-180, then longitudes of the
-                    // the bounding box would be expressed as -190, -175.
-                    //
-                    // Therefore, the min/max sorting should work as intended even if the bounding box straddles the
-                    // 180/-180 line. Furthermore, a lot of the downstream headaches with displaying regions go away.
-                    const lats = shape.map( ([lon, lat]) => lat)
-                    const lons = shape.map( ([lon, lat]) => lon)
-
-                    const min_lon = Math.min.apply(null, lons)
-                    const min_lat = Math.min.apply(null, lats)
-                    const max_lon = Math.max.apply(null, lons)
-                    const max_lat = Math.max.apply(null, lats)
-
-                    const center = [
-                        min_lon + (max_lon - min_lon) / 2,
-                        min_lat + (max_lat - min_lat) / 2,
-                    ]
-
-                    function popupButton(textContent, onclick) {
-                        const button = document.createElement('button')
-                        button.textContent = textContent
-                        button.onclick = onclick
-                        button.className = "maplibregl-ctrl maplibregl-ctrl-group" // happens to look good
-                        button.style = "padding-left: 5px;padding-right: 5px; margin: 5px; text-align: center; cursor: pointer;"
-                        return button
-                    }
-
-                    const backButton = popupButton("Back", () => {
-                        // show popupStart, hide popupFinish
-                        popupStart.style = ""
-                        popupFinish.style = "display: none;"
-                    })
-
-                    const doneButton = popupButton("Done", () => {
-                        terraDrawInstance.clear();
-                        removePopup();
-                    })
-                    const cancelButton = popupButton("Cancel", () => {
-                        terraDrawInstance.clear();
-                        removePopup();
-                    })
-
-                    const downloadCommand = document.createElement('div');
-                    downloadCommand.set = function(downloadName) {
-                        const downloadCommandString = `sudo {{ tile_extract.working_dir }}/tile-extract.py extract ${downloadName} ${min_lon},${min_lat},${max_lon},${max_lat}`
-                        this.innerHTML = `<pre
-                            style="font-size:0.8em; background-color:#DDD; padding:1em; border-style:dashed; border-color:#FFF; border-width:2px; white-space: pre-wrap; word-wrap: break-word; line-height:1em;"
-                            onclick="window.getSelection().selectAllChildren(this)"
-                        >${downloadCommandString}</pre>`
-                    }
-
-                    const downloadNameInput = document.createElement('input');
-                    downloadNameInput.style = "display: block; margin-bottom: 1em;"
-
-                    function updateName () {
-                        const cleanedName = downloadNameInput.value.slice(0, 35).toLowerCase().replace(/[^a-z0-9]+/g, "_")
-                        downloadNameInput.value = cleanedName
-                        downloadCommand.set(cleanedName)
-                        nextButton.set()
-                    }
-                    // be as annoying and cover as many bases as I can
-                    downloadNameInput.onkeydown = downloadNameInput.onpaste = downloadNameInput.onchange = updateName
-
-                    downloadNameInput.onkeyup = e => {
-                        updateName() // because onkeydown happens before the new value is actually set
-                        if (e.key === "Enter") {
-                            tryGoToNext()
-                        }
-                    }
-
-                    const popupStart = document.createElement('div');
-                    popupStart.innerHTML = `
-                        <h1>Download region</h1>
-                        <p>Choose a name for this <b>Full Quality Region</b> <i>(lower case letters, numbers, and _ only)</i>
-                        </p>
-                    `
-                    function tryGoToNext() {
-                        if (downloadNameInput.value.length > 0) {
-                            popupFinish.style = "" // show popupFinish
-                            popupStart.style = "display: none;"
-                            updateName() // for good measure. we want to avoid them inputting a destructive command!
-                        }
-                    }
-                    const nextButton = popupButton("", tryGoToNext)
-                    nextButton.set = function() {
-                        if (downloadNameInput.value.length > 0) {
-                            this.innerHTML = "Next"
-                        } else {
-                            this.innerHTML = "<span style='color: #888'>Next</span>"
-                        }
-                    }
-                    nextButton.set()
-
-                    popupStart.appendChild(downloadNameInput)
-                    popupStart.appendChild(nextButton)
-                    popupStart.appendChild(cancelButton)
-
-                    const popupFinish = document.createElement('div');
-                    popupFinish.style = "display: none;"
-                    popupFinish.innerHTML = `
-                        <h1>Download region</h1>
-                        <ul>
-                          <li>Click below to select text</li>
-                          <li>Copy text</li>
-                          <li>Paste and run in a terminal logged into your Internet-in-a-Box</li>
-                          <li>When it is done downloading, reload this page</li>
-                        </ul>
-                    `
-                    popupFinish.appendChild(downloadCommand)
-                    popupFinish.appendChild(backButton)
-                    popupFinish.appendChild(doneButton)
-
-                    const popupContainer = document.createElement('div');
-                    popupContainer.appendChild(popupStart)
-                    popupContainer.appendChild(popupFinish)
-
-                    downloadPopup = new maplibregl.Popup({closeOnClick: false, closeButton: false})
-                        .setLngLat(center)
-                        .setDOMContent(popupContainer)
-                        .addTo(mb.map);
-                })
-            }
-
-            // We need a timeout to wait for mb.map.style to be set
-            let setUpMapTimeout = null
-            function setUpMap() {
-                // Whether we're setting a new timeout, actually setting up all this
-                // stuff, or neither, make sure no further timeouts are looming.
-                clearTimeout(setUpMapTimeout)
-
-                if (scaleControl._map) {
-                  // We are already set up. Neither set up again, nor set a timer
+                // Avoid multiple concurrent runs. But, make sure it clears if we reset the map, so we attach it to `mb.map`.
+                if (mb.map.iiabSetUp) {
                   return
                 }
+                mb.map.iiabSetUp = true
 
-                // TODO use a maps-dot-black "on add map" callback instead, if such a thing exists.
-                // The problem is that at on creation, mb doesn't immediately contain a map.
-                if (mb.map && mb.map.style) { // NOTE mb.map.loaded() becomes true much later than mb.map.style. mb.map.style seems to be sufficient.
-                    // sigh. deal with sneaking the style sheets into a "Shadow DOM" here. Thankfully this somehow isn't an issue with javascript.
-                    // https://stackoverflow.com/questions/79736280/importing-a-css-stylesheet-into-a-webcomponent-with-shadow-dom-in-firefox/79744809#79744809
-                    // TODO - See if I can do this in a more direct way. I only need the geocoder css as part of this shadow DOM. Also I probably don't need the
-                    // other maplibre css, that's probably already included in maps.black.
+                // sigh. deal with sneaking the style sheets into a "Shadow DOM" here. Thankfully this somehow isn't an issue with javascript.
+                // https://stackoverflow.com/questions/79736280/importing-a-css-stylesheet-into-a-webcomponent-with-shadow-dom-in-firefox/79744809#79744809
+                // TODO - See if I can do this in a more direct way. I only need the geocoder css as part of this shadow DOM. Also I probably don't need the
+                // other maplibre css, that's probably already included in maps.black.
 
-                    const mapLibreGlGeocoderCSS = [...document.styleSheets].find((styleSheet) => (styleSheet.href || "").split('/').pop() === 'maplibre-gl-geocoder.css');
-                    const mapLibreGlTerradrawCSS = [...document.styleSheets].find((styleSheet) => (styleSheet.href || "").split('/').pop() === 'maplibre-gl-terradraw.css');
-                    const stylesheetText = [...mapLibreGlGeocoderCSS.cssRules, ...mapLibreGlTerradrawCSS.cssRules].reduce((accumulator, rule) => accumulator + rule.cssText, '');
-                    const myStyles = new CSSStyleSheet()
-                    myStyles.replace(stylesheetText)
-                    .then(() => {
-                        if (geocoder) {
-                            /* If the screen gets narrow enough (such as with vertically oriented phones
-                               that are especially low resolution) setting max-width on the search bar isn't
-                               enough to stop it from overlapping the top-right controls. And anyway, we
-                               don't want it to get too small. Instead, we move the top-right controls down
-                               and let the search bar take up the whole top of the screen. */
-                            myStyles.insertRule(`
-                                @media screen and (max-width:349px) {
-                                    .maplibregl-ctrl-top-right {
-                                        top: 60px !important;
-                                        transition: top 0.25s ease;
-                                    }
-                                    /* Ensure the search bar stretches to hit the edge of the screen to make it look nice */
-                                    .maplibregl-ctrl-top-left {
-                                        width: calc(100% - 20px);
-                                    }
-                                }
-                            `)
-                            /* If the screen gets narrow but not too narrow, we can simply set max-width to
-                               stop the search bar from overlapping the top-right controls. It won't get too
-                               small in this range.
-
-                               This appears to be relevant for a very narrow range roughly (350px-400px screen
-                               width on the Chromium/Firefox dev tools for phone screens), but I am hoping
-                               that "modern" (circa 2025) smart phone will benefit from this. It looks nicer
-                               IMHO. */
-                            myStyles.insertRule(`
-                                @media screen and (min-width:350px) {
-                                    /* Ensure the search bar doesn't stretch to hit the zoom buttons */
-                                    .maplibregl-ctrl-top-left {
-                                        max-width: calc(100% - 60px);
-                                    }
-                                    .maplibregl-ctrl-top-right {
-                                        top: 0px !important;
-                                        transition: top 0.25s ease;
-                                    }
-                                }
-                            `)
-                        }
-                    })
-                    mb.shadowRoot.adoptedStyleSheets = [...mb.shadowRoot.adoptedStyleSheets, myStyles]
-
+                const mapLibreGlGeocoderCSS = [...document.styleSheets].find((styleSheet) => (styleSheet.href || "").split('/').pop() === 'maplibre-gl-geocoder.css');
+                const mapLibreGlTerradrawCSS = [...document.styleSheets].find((styleSheet) => (styleSheet.href || "").split('/').pop() === 'maplibre-gl-terradraw.css');
+                const stylesheetText = [...mapLibreGlGeocoderCSS.cssRules, ...mapLibreGlTerradrawCSS.cssRules].reduce((accumulator, rule) => accumulator + rule.cssText, '');
+                const myStyles = new CSSStyleSheet()
+                myStyles.replace(stylesheetText)
+                .then(() => {
                     if (geocoder) {
-                        mb.map.addControl(geocoder, 'top-left');
+                        /* If the screen gets narrow enough (such as with vertically oriented phones
+                           that are especially low resolution) setting max-width on the search bar isn't
+                           enough to stop it from overlapping the top-right controls. And anyway, we
+                           don't want it to get too small. Instead, we move the top-right controls down
+                           and let the search bar take up the whole top of the screen. */
+                        myStyles.insertRule(`
+                            @media screen and (max-width:349px) {
+                                .maplibregl-ctrl-top-right {
+                                    top: 60px !important;
+                                    transition: top 0.25s ease;
+                                }
+                                /* Ensure the search bar stretches to hit the edge of the screen to make it look nice */
+                                .maplibregl-ctrl-top-left {
+                                    width: calc(100% - 20px);
+                                }
+                            }
+                        `)
+                        /* If the screen gets narrow but not too narrow, we can simply set max-width to
+                           stop the search bar from overlapping the top-right controls. It won't get too
+                           small in this range.
 
-                        // Initialize the same way as maps.black
-                        // https://github.com/maps-black/maps.black/blob/12205728ceb0672682381088c6c1e7ad05fdc4f5/client/maps.black.js#L120
-                        mb.licenses = mb.licenses || { data: {}, styles: {}, fonts: {} }
-                        mb.licenses.search = geocoderAlternatives[MAP_SEARCH_ENGINE].licenses
-
-                        geocoderAlternatives[MAP_SEARCH_ENGINE].onMapRefresh()
+                           This appears to be relevant for a very narrow range roughly (350px-400px screen
+                           width on the Chromium/Firefox dev tools for phone screens), but I am hoping
+                           that "modern" (circa 2025) smart phone will benefit from this. It looks nicer
+                           IMHO. */
+                        myStyles.insertRule(`
+                            @media screen and (min-width:350px) {
+                                /* Ensure the search bar doesn't stretch to hit the zoom buttons */
+                                .maplibregl-ctrl-top-left {
+                                    max-width: calc(100% - 60px);
+                                }
+                                .maplibregl-ctrl-top-right {
+                                    top: 0px !important;
+                                    transition: top 0.25s ease;
+                                }
+                            }
+                        `)
                     }
-                    mb.map.addControl(scaleControl);
+                })
+                mb.shadowRoot.adoptedStyleSheets = [...mb.shadowRoot.adoptedStyleSheets, myStyles]
 
-                    if (REGION_DOWNLOADER_ENABLED) {
-                      setUpFQRegionDownloader()
-                    }
+                if (geocoder) {
+                    mb.map.addControl(geocoder, 'top-left');
 
-                    if (downloadedFQRegions !== null && !!activeFQRegionName && (activeFQRegionName in downloadedFQRegions)) {
-                        mb.map.addControl(new ReturnFromRegionControl(), 'top-left');
+                    geocoderAlternatives[MAP_SEARCH_ENGINE].onMapRefresh()
+                }
+                mb.map.addControl(scaleControl);
 
-                        // We are looking at a full quality region. Let's prevent
-                        // the user from straying far from it so they don't get lost.
-                        const [min_lon, min_lat, max_lon, max_lat] = downloadedFQRegions[activeFQRegionName].bbox
-                        mb.map.setMaxBounds([[min_lon - 0.5, min_lat - 0.5], [max_lon + 0.5, max_lat + 0.5]], {})
-                    }
+                fqRegionsControl = new FQRegionsControl(startFQRegionsControlWithDrawMode)
+                mb.map.addControl(fqRegionsControl, 'top-left');
+
+                mb.map.addControl(new DataAlertsControl(), 'top-left');
+
+                // Add all the right-side controls at once after we determine whether terrain is
+                // among them and what the available styles are
+                (async () => {
+                    const showTerrainControl = await terrainAvailable()
+                    const availableStyles = await getAvailableStyles()
 
                     mb.map.addControl(new MapsDotBlackGlobeControl(), 'top-right');
-                    if (terrainAvailable()) {
+                    if (showTerrainControl) {
                         mb.map.addControl(new MapsDotBlackTerrainControl(), 'top-right');
                     }
-                    mb.map.addControl(new MapsDotBlackStyleControl(), 'top-right');
-                    // NOTE Navigation control is added via `navigationcontrol` attribute on the maps-black tag
+                    mb.map.addControl(new MapsDotBlackStyleControl(availableStyles), 'top-right');
+                })()
 
-                    // The call to this function (`setUpMap`) may have been triggered by a globe, terrain, or style change.
-                    // That should be reflected in the hash:
-                    setHash()
+                // NOTE Navigation control is added via `navigationcontrol` attribute on the maps-black tag
 
-                    // Future changes in orientation should also be reflected in the hash:
-                    mb.map.off('moveend', setHash) // unsetting first, in case it's already there from a previous refresh
-                    mb.map.on('moveend', setHash)
+                mb.map.off('moveend', onMoveEnd) // unsetting first, in case it's already there from a previous refresh
+                mb.map.on('moveend', onMoveEnd)
+                onMoveEnd()
 
-                    // Any time we set up the map, we should make a point to show the full quality region outlines as well.
-                    // This depends both on mb.map.style.loaded() and also for the fetch to have returned.
-                    // Thus, it'll be on its own timer loop. We just need to make sure to kick it off here.
-                    showFQRegionOutlines()
+                // Any time we set up the map, we should make a point to show the full quality region outlines as well.
+                // This depends both on mb.map.style.loaded() and also for the fetch to have returned.
+                // Thus, it'll be on its own timer loop. We just need to make sure to kick it off here.
+                drawFQRegionOutlines()
 
-                    setDefaultView()
-                } else {
-                    // For now try periodically until it's ready.
-                    setUpMapTimeout = setTimeout(setUpMap, 100)
-                }
+                setDefaultView()
+
+                fixLicenses()
             }
 
-            window.addEventListener("load", () => {
-                readHashGlobeAndTerrain()
-                applyMapStyle()
+            window.addEventListener("load", async () => {
+                setUpMap()
             });
 
         </script>
     </head>
     <body>
-        {# `cooperativegestures=false` provides familiar zoom/scroll/tilt controls for fullscreen #}
-        <maps-black loader="pmtiles" navigationcontrol="true" cooperativegestures="false"></maps-black>
         <script>
-          mb = document.getElementsByTagName("maps-black")[0];
-          readHash()
+          mb = document.createElement("maps-black")
+
+          const mbAttributes = {
+            ...readHash(),
+            "loader": "pmtiles",
+            "navigationcontrol": "true",
+
+            // `cooperativegestures=false` provides familiar zoom/scroll/tilt controls for fullscreen
+            "cooperativegestures": "false",
+          }
+          Object.entries(mbAttributes).forEach(([k, v]) => {
+            mb.setAttribute(k, v)
+          })
+
+          console.log("setting to", mapStyleChoice, "i.e.", mbAttributes.mapstyle)
+          fixStyleOnStartup()
+          document.body.prepend(mb)
         </script>
     </body>
 </html>

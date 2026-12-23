@@ -7,7 +7,9 @@ PDSM_COMMON="/usr/local/pdsm/lib/pdsm-common.sh"
 SERVICE_NAME="calibre-web"
 
 CPS_FILE="cps.py"
-PYTHON_BIN="/usr/local/calibre-web-py3/bin/python3"
+# Keep these paths in sync with calibreweb_src_path and calibreweb_venv_path
+# in roles/calibre-web/defaults/main.yml.
+PYTHON_BIN="/usr/local/calibre-web-py3/.venv/bin/python3"
 APP_PATH="/usr/local/calibre-web-py3/cps.py"
 APP_DB_PATH="/library/calibre-web/config/app.db"
 LOG_DIR="/var/log"
@@ -47,6 +49,10 @@ stop() {
     return 0
   fi
 
+  echo "[pdsm:$SERVICE_NAME] stopping..."
+  # Send the polite termination signal
+  pkill -TERM -f "$APP_PATH" >/dev/null 2>&1 || true
+
   # Wait a little to ensure everything stopped
   for i in $(seq 1 "$PDSM_START_TIMEOUT"); do
     if ! running; then
@@ -55,6 +61,16 @@ stop() {
     fi
     sleep 1
   done
+
+
+  pkill -9 -f "$APP_PATH" >/dev/null 2>&1 || true
+  sleep 1
+
+  # Force stop if the app got frozen
+  if ! running; then
+    echo "[pdsm:$SERVICE_NAME] forcefully stopped"
+    return 0
+  fi
 
   echo "[pdsm:$SERVICE_NAME] did not fully stop" >&2
   return 1

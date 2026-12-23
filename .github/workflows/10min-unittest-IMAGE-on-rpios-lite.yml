@@ -42,7 +42,7 @@ jobs:
           repository: chapmanjacobd/nspawn-loop
           path: nspawn-loop
 
-      - name: Download RaspberryPi OS
+      - name: Download Raspberry Pi OS
         working-directory: nspawn-loop
         run: sudo ./mount.sh https://downloads.raspberrypi.org/raspios_lite_arm64_latest 7450
 
@@ -91,7 +91,6 @@ jobs:
           cp --preserve=mode,timestamps ../iiab/vars/local_vars_unittest.yml "$MOUNT_DIR/etc/iiab/local_vars.yml"
 
           echo "rpi_image: True" >> "$MOUNT_DIR/etc/iiab/local_vars.yml"
-          echo "is_container: True" >> "$MOUNT_DIR/etc/iiab/local_vars.yml"
           sed -i "s/^iiab_admin_user_install: True/iiab_admin_user_install: False/" "$MOUNT_DIR/etc/iiab/local_vars.yml"
 
           if ! command -v systemd-nspawn &> /dev/null; then
@@ -105,6 +104,10 @@ jobs:
           mount --bind /dev "${MOUNT_DIR}"/dev
           mount -t proc none "${MOUNT_DIR}"/proc
           mount -t sysfs none "${MOUNT_DIR}"/sys
+          # Docker runs inside the chroot during the AzuraCast install and
+          # needs the host's cgroup hierarchy to start its daemon.
+          mkdir -p "${MOUNT_DIR}"/sys/fs/cgroup
+          mount --bind /sys/fs/cgroup "${MOUNT_DIR}"/sys/fs/cgroup
           mount -t devpts none "${MOUNT_DIR}"/dev/pts
           mount -t tmpfs tmpfs "${MOUNT_DIR}"/tmp
           mount -t tmpfs tmpfs "${MOUNT_DIR}"/run
@@ -130,11 +133,22 @@ jobs:
           echo "box" > /etc/hostname
           /usr/sbin/iiab --risky
 
+          # Stop the Docker daemon started inside the chroot before the image
+          # is unmounted; otherwise docker-proxy processes can retain mounts.
+          for container in $(docker ps -aq); do
+              docker rm -f "$container" || true
+          done
+          if [ -s /var/run/docker.pid ]; then
+              kill "$(cat /var/run/docker.pid)" || true
+          fi
+
           EOF_CHROOT
 
           chmod 0755 $MOUNT_DIR/root/builder.sh
           echo "Entering CHROOT"
-          chroot $MOUNT_DIR /root/builder.sh
+          # Docker needs a private mount namespace inside the chroot so
+          # runc can isolate container root filesystems with --no-pivot.
+          unshare --mount --propagation private chroot "$MOUNT_DIR" /root/builder.sh
           echo "Leaving CHROOT"
 
           fuser -vk -m "${MOUNT_DIR}" || true
@@ -143,6 +157,7 @@ jobs:
           umount "${MOUNT_DIR}"/tmp
           umount "${MOUNT_DIR}"/dev/pts
           umount "${MOUNT_DIR}"/dev
+          umount "${MOUNT_DIR}"/sys/fs/cgroup
           umount "${MOUNT_DIR}"/sys
           umount "${MOUNT_DIR}"/proc
 
@@ -184,7 +199,6 @@ jobs:
           # Remove image-specific configuration
           rm -f "$MOUNT_DIR/etc/initramfs-tools/conf.d/nspawn.conf"
           sed -i '/rpi_image: True/d' "$MOUNT_DIR/etc/iiab/local_vars.yml"
-          sed -i '/is_container: True/d' "$MOUNT_DIR/etc/iiab/local_vars.yml"
 
           echo uninitialized > "$MOUNT_DIR/etc/machine-id"
           rm -f "$MOUNT_DIR/etc/iiab/uuid"

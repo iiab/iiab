@@ -28,7 +28,7 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
    maps_install: True
    maps_enabled: True
 
-   maps_vector_quality: nat-z8
+   maps_vector_zoom: nat-z8
    maps_satellite_zoom: 7
    ```
 
@@ -38,7 +38,7 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
 2. Or if you want **~9.5 GB** = 8.3 GB vector (Higher detail, up to zoom 11 [users can overzoom to zoom 15], from OpenStreetMap) + 1.2 GB satellite (up to zoom 9), include:
 
    ```
-   maps_vector_quality: osm-z11
+   maps_vector_zoom: 11
    maps_satellite_zoom: 9
    ```
 
@@ -48,56 +48,66 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
 3. Or if you want **~160 GB** = 80 GB vector (Higher detail, up to zoom 14 [users can overzoom to zoom 18], including 3D buildings, from OpenStreetMap) + 80 GB satellite (up to zoom 12), include:
 
    ```
-   maps_vector_quality: osm-z14
+   maps_vector_zoom: 14
    maps_satellite_zoom: 12
    ```
 
 ![Vector OSM Full Zoom](README-assets/vector/vector-osm-z14.png)
 ![Satellite Full Zoom](README-assets/satellite/satellite-z12.png)
 
-See `maps_dot_black_vector_tiles` and `maps_dot_black_satellite_tiles` [here](https://github.com/iiab/iiab/blob/master/roles/maps/defaults/main.yml) for all valid values.
+See `vector` and `satellite` [here](https://github.com/iiab/iiab/blob/master/roles/maps/MAPS_CATALOG_DETAILS.md) for all valid values.
 
-*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).  To skip satellite imagery, set:*
+*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).  To skip worldwide satellite imagery, set:*
 
   ```
   maps_satellite_zoom: none
   ```
 
-## How do I install 3D terrain?
+*FYI [Full Quality Regions](#full-quality-regions) will still download and display satellite data.*  <!-- though it will not be visible in the UI. -->
 
-To add 3D (three-dimensional) terrain files, you can set this optional setting.  You may find that when looking at mountains, high quality satellite imagery may compensate for low quality terrain, and vice versa.
+## How do I install 3D Terrain?
+
+To add 3D (three-dimensional) terrain files, you can set this optional setting.
 
 PREREQ: Confirm that at least a [minimum IIAB Maps](#whats-a-minimum-iiab-maps-install) is installed!
 
 1. If you want **~980 MB** terrain maps (up to zoom 7), include:
+
    ```
    maps_terrain_zoom: 7
    ```
 
 ![Terrain Zoom 7](README-assets/terrain/terrain-z07.png)
 
-2. If you want **~6.4 GB** terrain maps (up to zoom 8), include:
+2. If you want **~6.4 GB** terrain maps ([up to zoom 8](README-assets/terrain/terrain-z08.png)), include:
+
    ```
    maps_terrain_zoom: 8
    ```
 
-![Terrain Zoom 8](README-assets/terrain/terrain-z08.png)
+3. If you want **~29 GB** terrain maps ([up to zoom 9](README-assets/terrain/terrain-z09.png)), include:
 
-3. If you want **~29 GB** terrain maps (up to zoom 9), include:
    ```
    maps_terrain_zoom: 9
    ```
 
-![Terrain Zoom 9](README-assets/terrain/terrain-z09.png)
-
 4. If you want **~106 GB** terrain maps (up to zoom 10), include:
+
    ```
    maps_terrain_zoom: 10
    ```
 
 ![Terrain Full Zoom](README-assets/terrain/terrain-z10.png)
 
-See `maps_dot_black_terrain_tiles` [here](https://github.com/iiab/iiab/blob/master/roles/maps/defaults/main.yml) for all valid values.
+See `terrain` [here](https://github.com/iiab/iiab/blob/master/roles/maps/MAPS_CATALOG_DETAILS.md) for all valid values.
+
+### How do I view 3D Terrain?
+
+After 3D terrain is installed, enable it by clicking the "mountains" square button, in the top-right.
+
+Then tilt the map by holding down the **Ctrl** key on your keyboard while dragging your mouse (or drag with two fingers, if on a mobile device!)
+
+GURU TIP: You may find that when looking at mountains, high-quality satellite imagery may compensate for low-quality terrain, and vice versa.
 
 ## How do I install Map Search?
 
@@ -107,7 +117,7 @@ PREREQ: Confirm that at least a [minimum IIAB Maps](#whats-a-minimum-iiab-maps-i
 
 This option is good for all devices.  Fast and simple, but limited features.
 
-Allows users to search for any city or town with population 1000 or higher (**~35MB**).
+Allows users to search for any of 165,623 cities and towns with population 1000 or higher (**~35MB**).
 
    ```
    maps_search_engine: static
@@ -139,11 +149,20 @@ As of April 2026, it includes only administrative (i.e. political) regions and n
 
 ## Full Quality Regions
 
-You can download rectangular "Full Quality Regions" (FQRs) to supplement your lower-resolution world map.  The goal is to provide your community with the latest high-res vector, satellite and terrain data for the regions they care about most.
+You can download rectangular "Full Quality Regions" (FQRs) to supplement your lower-resolution world map.  The goal is to provide your community with the latest high-res vector, satellite and 3D terrain data for the regions they care about most.
 
 DETAILS: IIAB's downloadable regions (FQRs) include OpenStreetMap vector data up to [zoom level](https://wiki.openstreetmap.org/wiki/Zoom_levels) 14 (overzoomable to about zoom level 18), satellite photo data up to zoom level 13, and 3D terrain up to zoom level 10.  (As of April 2026, [Map Search data](#how-do-i-install-map-search) is not yet affected, no matter how many FQR regions you download!)
 
 *NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).*
+
+### How big will these files be?
+
+| | 100&nbsp;km&nbsp;×&nbsp;100&nbsp;km URBAN [example](https://opencagedata.com/tools/bounds-finder#76.6942553,28.1845497,77.7196694,29.0845497) | 100&nbsp;km&nbsp;×&nbsp;100&nbsp;km MOUNTAINS [example](https://opencagedata.com/tools/bounds-finder#84.4154371,28.0376883,85.4394215,28.9376883) | 1000&nbsp;km&nbsp;×&nbsp;1000&nbsp;km ISLANDS [example](https://opencagedata.com/tools/bounds-finder#-76.8383789,16.2146745,-67.2163479,25.2146745) | 1000&nbsp;km&nbsp;×&nbsp;1000&nbsp;km RURAL [example](https://opencagedata.com/tools/bounds-finder#101.5270099,62.4567592,124.5198784,71.4567592) |
+| ---: | :---: | :---: | :---: | :---: |
+| OSM Vector Data (MB)                                 | 39  | 13  | 119 | 91   |
+| Satellite&nbsp;Photos, Depth&nbsp;Sounding&nbsp;(MB) | 19  | 16  | 207 | 2369 |
+| 3D Terrain (MB)                                      | 1.5 | 2.8 | 126 | 381  |
+| **FQR TOTAL (MB)**                                   | 58  | 32  | 451 | 2840 |
 
 ### Prerequisites
 
@@ -162,17 +181,17 @@ DETAILS: IIAB's downloadable regions (FQRs) include OpenStreetMap vector data up
    sudo ./runrole --reinstall maps
    ```
 
-### Downloading Regions
+### How do I download a Full Quality Region?
 
 Open your IIAB Maps, e.g. by browsing to http://box/maps or http://10.10.10.10/maps
 
-Look for this button in the top-left:
+Look for these buttons in the top-left of your map. Click the top one to enter "drawing" mode:
 
-![Download Button](README-assets/download-button.png)
+![Download Button](README-assets/fqr-downloader-selected.png)
 
-Click the button to enter "drawing" mode (your mouse pointer should change).
+(The button will turn orange and your mouse pointer should change.  GURU TIP: Because of [180th meridian issues](https://github.com/iiab/iiab/pull/4418), selecting this will automatically turn off "globe" [spherical] view.  You can turn it back on [by clicking the "globe" button in the top-right] once you've started your download below.)
 
-Draw a rectangle that represents the region you want to download.  To draw, click one corner of the rectangle and then the opposite corner.  **(Make sure to only click, do not drag!)**
+Now draw a rectangle that represents the region you want to download.  To draw, click one corner of the rectangle and then the opposite corner.  **(Make sure to only click, do not drag!)**
 
 Once you have a rectangle, you'll immediately see a pop-up in the middle of it:
 
@@ -180,17 +199,21 @@ Once you have a rectangle, you'll immediately see a pop-up in the middle of it:
 
 Follow the instructions on the pop-up to download your region.
 
-### Viewing Regions
+### How do I view Full Quality Regions?
 
-You can test out your downloaded Full Quality Region by clicking on the new rectangle on the map.  You should be able to see everything at full quality (terrain up to zoom level 10).
+Look for rectangles on your map, and zoom in there!
 
-### Deleting Regions
+If a downloaded rectangle region contains mountains, also take a look at its [3D terrain](#how-do-i-view-3D-terrain).
 
-To delete a region, first make sure you are "inside" that region (instead of the full world map).  Once there, you should see a Delete button on the top left:
+### How do I delete a Full Quality Region?
 
-![Delete Button](README-assets/delete-button.png)
+Look for these buttons in the top-left of your map.  Click the bottom one to enter "delete" mode:
 
-When you click it, it will bring up another pop-up with instructions on how to delete the region.
+![Delete Button](README-assets/fqr-deleter-selected.png)
+
+(The button will turn orange and your mouse pointer should change.)
+
+You can then click on a region you want to delete.  It will bring up a pop-up with instructions on how to delete the region.
 
 ### Overlapping Regions
 
@@ -220,10 +243,10 @@ If you are installing IIAB Maps for testing purposes (QA, CI, etc), there are "u
 [*] Grand total disk usage is [~66 MB instead of the ~312 MB delivered by default_vars.yml](https://github.com/iiab/iiab/pull/4324), as of March 2026.
 
    ```
-   maps_ne6_zoom: ci
+   maps_ne6_zoom: 4-ci
 
-   maps_vector_quality: osm-z1
-   maps_satellite_zoom: 4
+   maps_vector_zoom: 1-ci
+   maps_satellite_zoom: 4-ci
 
    maps_search_engine: static
    maps_search_static_db: pop-100k-cities
@@ -240,16 +263,22 @@ For large file downloads:
 
 ## How to change or upgrade your IIAB Maps
 
-If your IIAB was installed many months ago (or many years ago), it's far better to start from scratch [installing a completely new version of IIAB](https://wiki.iiab.io/go/FAQ#Is_a_quick_installation_possible?).
+Your IIAB Maps **software**, **data**, and **settings** can be updated separately or together.
 
-If your IIAB was installed quite recently, it's usually safe to update your IIAB software: (at your own risk, if your IIAB is online, and has enough disk space!)
+If your IIAB was installed many months ago (or many years ago), it's far better to start from scratch than to update your **software**. See: [installing a completely new version of IIAB](https://wiki.iiab.io/go/FAQ#Is_a_quick_installation_possible?).
+
+If your IIAB was installed quite recently, it's usually safe to update your IIAB **software**: (at your own risk, if your IIAB is online, and has enough disk space!)
 
 ```
 cd /opt/iiab/iiab
 sudo git pull
 ```
 
-After [changing any IIAB Maps variables](#whats-a-minimum-iiab-maps-install) in `/etc/iiab/local_vars.yml`, you can now "reinstall" IIAB Maps to enact your new settings, by running:
+To update your **settings**, you can [change any IIAB Maps variables](#whats-a-minimum-iiab-maps-install) in `/etc/iiab/local_vars.yml`.
+
+To have access to newer map **data** for your __global basemaps__, simply delete `/library/www/maps/maps-catalog-global-orig.json`. (Full Quality Region updates always download the latest available data)
+
+You can now "reinstall" IIAB Maps to enact any of the above changes, by running:
 
 ```
 sudo ./runrole maps --reinstall
@@ -257,10 +286,50 @@ sudo ./runrole maps --reinstall
 
 ## Further options & detail:
 
-* https://github.com/iiab/iiab/blob/master/roles/maps/defaults/main.yml
-* [PR #4120](https://github.com/iiab/iiab/pull/4120)
-* Map data files as of 2025-12-10: https://iiab.switnet.org/maps/1/
+* [Values for `*_zoom` variables](https://github.com/iiab/iiab/blob/master/roles/maps/MAPS_CATALOG_DETAILS.md)
+* [Other map variables](https://github.com/iiab/iiab/blob/master/roles/maps/defaults/main.yml) originally based on [PR #4120](https://github.com/iiab/iiab/pull/4120) from Oct/Nov 2025
+* Map data files are updated quasi-monthly here, since 2026-04-14: https://iiab.switnet.org/maps/2/
 * IIAB integration thanks to [Dan Krol](https://github.com/orblivion)
+* [Details on data file specs and naming conventions](https://github.com/iiab/iiab/blob/master/roles/maps/FORMAT.md)
+
+### How to speed up or monitor Full Quality Region downloads
+
+IIAB Maps downloads Full Quality Regions with a [custom build of go-pmtiles](https://github.com/chapmanjacobd/go-pmtiles) (upstream `v1.31.2` plus [parallel range downloads](https://github.com/chapmanjacobd/go-pmtiles/pull/1), [resumable downloads with JSON progress](https://github.com/chapmanjacobd/go-pmtiles/pull/2) and a [skip of map files that are already complete](https://github.com/chapmanjacobd/go-pmtiles/pull/3)). Compared with stock go-pmtiles:
+
+* Downloads are about 2x faster with the same 4 download threads ([benchmarks](https://github.com/iiab/iiab/pull/4565)).
+* If a download is interrupted, run the same command again and it continues where it stopped. The map files that are already complete are not downloaded again. If you choose a different rectangle instead, the download starts over.
+* To delete an unfinished download, run `sudo /opt/iiab/maps/tile-extract/tile-extract.py delete <name>` (add `--yes` to delete without a question).
+
+Two options change how `tile-extract.py` runs the download (`tile-extract.py extract -h` lists all options):
+
+```
+sudo /opt/iiab/maps/tile-extract/tile-extract.py extract <name> <bbox> --threads 8
+```
+
+* `--threads N` (or the environment variable `IIAB_PMTILES_DOWNLOAD_THREADS`): number of parallel connections. The default is 4, which is safe on most devices and links. On a good link, try 8: it was the fastest in our tests ([benchmarks](https://github.com/iiab/iiab/pull/4565)), and more was not faster. Use fewer on a weak device or a slow link. If you try 8, please report your device, link and speed in an [IIAB issue](https://github.com/iiab/iiab/issues), so that the default can come from tests outside a lab.
+* `--progress json` (or `IIAB_PMTILES_PROGRESS=json`): replace the progress bar with one JSON line per second on stdout (`phase`, `bytes_done`, `bytes_total`, `speed_bps`, `eta_s`, and `exit_code` on the last line). This is for a program that runs the download and shows its own progress.
+
+A program can also add `--yes` (or the older `noninteractive`), so that `tile-extract.py` asks no questions. `<bbox>` can also be given as `--bbox=<bbox>`. The environment variables still work; since `sudo` drops environment variables, put them after `sudo`.
+
+To go back to stock go-pmtiles, point `maps_tools.pmtiles.releases` in [defaults/main.yml](defaults/main.yml) at the [protomaps releases](https://github.com/protomaps/go-pmtiles/releases) and their checksums.
+
+### How to hide or restyle Full Quality Region boundary rectangles
+
+Full Quality Regions are indicated by a bright green rectangle (see above). If this isn't the color scheme you're looking for, you can adjust it by looking for the following lines in `/library/www/maps/index.html` on your IIAB, (_after_ maps installation):
+
+https://github.com/iiab/iiab/blob/1eb38ad417f4e0c28062fdc4e47e3b2e5cdcadaf/roles/maps/templates/index.html.j2#L479-L493
+
+(hint: search for `~`, there's not much of that in this file)
+
+The first `addLayer` command describes the main colored rectangle. The second `addLayer` is a slightly thinner black strip on top of the colored rectangle, just to make sure there's enough contrast to see it. You can adjust `line-color` (hex colors, just like HTML), `line-width`, and even `line-opacity` (on a scale from 0 - 1) to make it more faded out or altogether invisible.
+
+Examples:
+
+* Set `'line-color': '#FF0000'` on the first `addLayer` to make the rectangles red.
+* Set `'line-opacity': 0` on the second `addLayer` to get rid of the black strip.
+* Set `'line-opacity': 0` on both `addLayer`s to get rid of the rectangle entirely.
+
+NOTE: If you `sudo runrole --reinstall maps` afterwards, you will lose your changes.
 
 ## Next Steps
 
@@ -272,7 +341,7 @@ What I hope to be working on in the next few months
 * Smarter sorting (Distance, word length)
 * Region downloader (Better error messages, pick download mirror randomly)
 
-**April 2026**:
+~**April 2026**:~
 
 * Adding more data to static search
     * Add natural features, historical places, etc
@@ -280,11 +349,23 @@ What I hope to be working on in the next few months
     * Sorting non-cities (natural feature, etc) vs cities.  Cannot rely on population anymore.
     * Even if this becomes "big", we should keep a small database around as an option.
 
-**May 2026**:
+~**May 2026**:~
 
-* Split search by region and include as part of "Full quality region" downloads
+* Split search by region and include as part of "Full Quality Region" downloads
     * (assuming the database is big enough to merit splitting)
-* UI improvements (Out-of-Box experience, Navigating regions, Buttons, Searching while viewing a region)
+* UI improvements (Out-of-Box Experience, Navigating regions, Buttons, Searching while viewing a region)
+
+**June 2026**:
+
+- TBA
+
+**July 2026**:
+
+- TBA
+
+**August 2026**:
+
+- TBA
 
 ## Extra attributions:
 
@@ -296,4 +377,9 @@ What I hope to be working on in the next few months
 * Search (for now):
   * https://github.com/osm-search/Nominatim?tab=GPL-3.0-1-ov-file#readme
   * https://github.com/jacopofar/static-osm-indexer/?tab=readme-ov-file#licensing-anc-crediting (some pieces and inspiration taken from this project)
+* Tiles:
+  * Maps.black tiles: See [here](https://maps.black/#data) and [here](https://maps.black/#licenses)
+  * IIAB Satellite tiles: [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+* Tile processing:
+  * https://github.com/protomaps/go-pmtiles
 * Other credits: https://github.com/iiab/iiab/blob/master/roles/www_base/files/html/html/credits.html
