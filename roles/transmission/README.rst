@@ -88,6 +88,8 @@ Known Issues
 
 * transmission-daemon (4.0.6 or 4.1-dev) install onto Ubuntu 24.04 or 24.10, but (1) its systemd service times out (fails to start) (2) rebooting kinda helps, but service then crashes on 1st visit to http://box:9091 `#3756 <https://github.com/iiab/iiab/issues/3756>`_
 
+* AppArmor: Ubuntu 26.04 and later confine transmission-daemon to its own folders (profile /etc/apparmor.d/transmission).  IIAB allows its download dir in /etc/apparmor.d/local/transmission-daemon.  To download into another folder, add a line for it in /etc/apparmor.d/local/transmission (which IIAB does not change), then run ``apparmor_parser -r /etc/apparmor.d/transmission``
+
 Troubleshooting
 ---------------
 
