@@ -21,10 +21,18 @@
     dest: /etc/netplan/60-WiFi.yaml
     mode: "0600"
 
+# 0 success 8 NM not running 10 connection not found
 - name: Remove stale br0 WiFi slave
-  when: iiab_wireless_lan_iface is defined
+  when:
+    - iiab_wireless_lan_iface is defined
+    - network_manager_active
+    # NM is enabled but not running while imaging,
+    # so there is no runtime connection to remove.
+    - rpi_image is undefined
   command: nmcli c delete netplan-{{ iiab_wireless_lan_iface }}
-  ignore_errors: True
+  register: nmcli_status
+  changed_when: nmcli_status.rc == 0
+  failed_when: nmcli_status.rc not in [0, 8, 10]
 
 - name: Find macaddress for br0 bluetooth slave
   when: bluetooth_enabled
@@ -49,8 +57,19 @@
     src: network/60-slave.yml.j2
     dest: /etc/netplan/60-slave-{{ item | trim }}.yaml
     mode: "0600"
-  with_items:
-    - "{{ lan_list_result.stdout_lines }}"
+  loop: >-
+    {{
+      (lan_list_result.stdout_lines | default([]) | map('trim'))
+      | difference(
+          lan_list_exclude.results
+          | default([])
+          | selectattr('stdout_lines', 'defined')
+          | map(attribute='stdout_lines')
+          | flatten
+          | map('trim')
+        )
+      | reject('equalto', '')
+    }}
 
 - name: Generate Netplan bridge files
   shell: netplan generate

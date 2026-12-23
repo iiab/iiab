@@ -1,11 +1,3 @@
-# 2022-07-22: Moved from detected_network.yml to netplan.yml AND restart.yml (REMOVE DUPLICATE CODE LATER?!)
-# - name: Figure out netplan file name
-#   shell: ls /etc/netplan
-#   register: netplan
-#   #ignore_errors: True # pre 17.10 doesn't use netplan
-#   when: is_ubuntu
-
-
 - name: Restart wpa_supplicant service
   systemd:
     name: "{{ item }}"
@@ -81,6 +73,7 @@
   systemd:
     name: avahi-daemon
     state: restarted
+  when: FQDN_changed | default(False)
 
 #netplan de-configures pre-created bridged interfaces
 #- name: Reload netplan when Wifi is not gateway on Ubuntu 18+
@@ -105,6 +98,16 @@
     state: restarted
   when: hostapd_enabled and not no_net_restart and wifi_slave.stdout is defined and wifi_slave.stdout == 0 and rpi_image is undefined
 
+# Restart (not start) after enable_services.yml has written iiab.conf,
+# hosts.dnsmasq and dnsmasq-iiab: the dispatchers only start dnsmasq on an
+# interface-up transition, so they cannot reload config changed by this run.
+# bind-dynamic means this also works before br0 exists.
+- name: Restart dnsmasq so it reads the generated configuration
+  systemd:
+    name: dnsmasq
+    state: restarted
+  when: iiab_lan_iface != "none"
+
 #systemd-networkd should have br0 available if hostapd was started and Appliance lacks br0
 #keep an eye on legacy wifi installs where br0 is present but not 'online' with an ip address
 #due to hostapd didn't go to a carrier state. /etc/networkd-dispatcher/routable.d/dnsmasq.sh
@@ -114,7 +117,6 @@
 #    name: dnsmasq
 #    state: restarted
 #  when: not no_net_restart and iiab_network_mode != "Appliance"
-  #dnsmasq_enabled and ((not no_net_restart or (is_ubuntu and wifi_up_down)) or (iiab_stage|int == 9))
   #when: (not no_net_restart or (is_ubuntu and wifi_up_down)) or (iiab_stage|int == 9)
   #when: (not no_net_restart or (is_ubuntu_20 and wifi_up_down)) or (iiab_stage|int == 9)
   #when: (not no_net_restart or (is_ubuntu_20 and wifi_up_down))

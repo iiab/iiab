@@ -107,6 +107,38 @@
     force: yes
 
 
+# APPARMOR: Ubuntu 26.04+ enforces profile /etc/apparmor.d/transmission, which
+# lets transmission-daemon write only under /var/lib/transmission-daemon, so
+# downloads to /library/transmission fail.  The profile also lacks the 'k'
+# (lock) rule that Transmission 4.1.4+ needs to start (e.g. on Ubuntu 27.04).
+# Site rules go in /etc/apparmor.d/local/transmission-daemon (see local/README).
+
+- name: Does the OS confine transmission-daemon with AppArmor profile {{ etc_path }}/apparmor.d/transmission ?
+  stat:
+    path: "{{ etc_path }}/apparmor.d/transmission"
+  register: transmission_apparmor_profile
+
+- name: Add site rules for AppArmor profile transmission-daemon, if the OS has it
+  when: transmission_apparmor_profile.stat.exists
+  block:
+
+    - name: Install {{ etc_path }}/apparmor.d/local/transmission-daemon from template, allowing {{ transmission_download_dir }} and Transmission's lock file
+      template:
+        src: apparmor-local.j2
+        dest: "{{ etc_path }}/apparmor.d/local/transmission-daemon"
+        backup: yes
+
+    - name: Is AppArmor enabled? (aa-enabled)
+      command: aa-enabled --quiet
+      register: transmission_aa_enabled
+      failed_when: false
+      changed_when: false
+
+    - name: Reload AppArmor profile {{ etc_path }}/apparmor.d/transmission, if AppArmor is enabled
+      command: apparmor_parser -r {{ etc_path }}/apparmor.d/transmission
+      when: transmission_aa_enabled.rc == 0
+
+
 # RECORD Transmission AS INSTALLED
 
 - name: Record (final) disk space used

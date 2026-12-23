@@ -1,0 +1,32 @@
+---
+# Avoid ansible_date_time.tz abbreviations: values such as IST are ambiguous,
+# and ansible_date_time can describe the controller rather than the target
+# during image builds. timedatectl is also unavailable in chroots.
+- name: Read the system's IANA timezone
+  shell: |
+    if [ -L /etc/localtime ]; then
+      localtime=$(readlink -f /etc/localtime 2>/dev/null || true)
+      case "$localtime" in
+        /usr/share/zoneinfo/*)
+          timezone="${localtime#/usr/share/zoneinfo/}"
+          timezone="${timezone#posix/}"
+          timezone="${timezone#right/}"
+          [ -n "$timezone" ] && printf '%s\n' "$timezone" && exit 0
+          ;;
+      esac
+    fi
+
+    if [ -r /etc/timezone ]; then
+      timezone=$(awk 'NR == 1 { gsub(/^[ \t]+|[ \t\r]+$/, ""); print; exit }' /etc/timezone)
+      [ -n "$timezone" ] && printf '%s\n' "$timezone" && exit 0
+    fi
+
+    printf 'UTC\n'
+  register: iiab_timezone_detected
+  changed_when: false
+  when: iiab_timezone == 'auto'
+
+- name: Set the detected IIAB timezone
+  set_fact:
+    iiab_timezone: "{{ iiab_timezone_detected.stdout | trim | default('UTC', true) }}"
+  when: iiab_timezone == 'auto'
