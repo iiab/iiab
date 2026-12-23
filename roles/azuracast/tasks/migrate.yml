@@ -1,0 +1,63 @@
+---
+- name: Detect a legacy AzuraCast installation that is still running
+  command: docker ps --filter name=^azuracast$ --filter status=running --quiet
+  register: _ac_legacy_running
+  changed_when: false
+  failed_when: false
+  when:
+    - lookup('installed', 'azuracast_installed')
+    - azuracast_enabled_migrated is not defined
+    - not azuracast_enabled
+
+- name: Persist the legacy enabled state for a running installation
+  lineinfile:
+    path: "{{ iiab_local_vars_file }}"
+    regexp: '^azuracast_enabled:'
+    line: 'azuracast_enabled: True'
+    create: true
+  when:
+    - lookup('installed', 'azuracast_installed')
+    - azuracast_enabled_migrated is not defined
+    - not azuracast_enabled
+    - _ac_legacy_running.stdout | default('') | trim | length > 0
+    - _ac_legacy_running.rc | default(1) == 0
+
+- name: Preserve the legacy enabled state for this run
+  set_fact:
+    azuracast_enabled: true
+    _ac_legacy_enablement_migrated: true
+  when:
+    - lookup('installed', 'azuracast_installed')
+    - azuracast_enabled_migrated is not defined
+    - not azuracast_enabled
+    - _ac_legacy_running.stdout | default('') | trim | length > 0
+    - _ac_legacy_running.rc | default(1) == 0
+
+- name: Record completion of the AzuraCast enablement migration
+  lineinfile:
+    path: "{{ iiab_state_file }}"
+    regexp: '^azuracast_enabled_migrated:'
+    line: 'azuracast_enabled_migrated: True'
+  when:
+    - lookup('installed', 'azuracast_installed')
+    - azuracast_enabled_migrated is not defined
+    - _ac_legacy_running.rc | default(1) == 0
+
+- name: Record enablement migration for an explicitly enabled installation
+  lineinfile:
+    path: "{{ iiab_state_file }}"
+    regexp: '^azuracast_enabled_migrated:'
+    line: 'azuracast_enabled_migrated: True'
+  when:
+    - lookup('installed', 'azuracast_installed')
+    - azuracast_enabled
+    - azuracast_enabled_migrated is not defined
+
+- name: Explain the preserved legacy enabled state
+  debug:
+    msg: >-
+      AzuraCast was already running before azuracast_enabled became enforced.
+      Preserving azuracast_enabled: True for this migration; set it to False
+      and re-run the role if you want to stop AzuraCast.
+  when:
+    - _ac_legacy_enablement_migrated | default(false) | bool

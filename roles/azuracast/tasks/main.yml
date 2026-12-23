@@ -1,7 +1,27 @@
 ---
 # Entry point. 0-init/tasks/lifecycle.yml runs the standard lifecycle phases
 # in order; see "Role task lifecycle" in the top-level README.md.
+
+- name: Migrate AzuraCast's legacy enablement behavior
+  include_tasks: migrate.yml
+
 - name: Run the azuracast lifecycle
   include_role:
     name: 0-init
     tasks_from: lifecycle
+
+# Provisioning happens after the lifecycle's enable-or-disable phase, so the
+# containers are running before the CLI provisions them. Retried on later runs
+# until the bootstrap succeeds (see bootstrap.yml).
+- name: AzuraCast - Create the first administrator without the setup wizard
+  include_tasks: bootstrap.yml
+  when:
+    - azuracast_enabled
+    - azuracast_provision | bool
+    - azuracast_bootstrap_pending_file is file
+
+- name: Provision AzuraCast's stations and playlists without its web UI
+  include_tasks: provision.yml
+  when:
+    - azuracast_enabled
+    - azuracast_provision | bool

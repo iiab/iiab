@@ -1,0 +1,53 @@
+---
+# Provision AzuraCast without its web UI, from the declarations in
+# azuracast_stations (see vars/default_vars.yml).
+#
+# Safe to re-run: stations and playlists are matched by name, and the demo
+# objects created by AzuraCast's fixture bootstrap are removed.
+
+- name: Check for AzuraCast's API key
+  stat:
+    path: "{{ azuracast_api_key_file }}"
+  register: _ac_key_file
+
+- name: Wait for AzuraCast's web interface before provisioning
+  wait_for:
+    host: 127.0.0.1
+    port: "{{ azuracast_http_port }}"
+    timeout: 900
+  when: _ac_key_file.stat.exists
+
+- name: Wait for AzuraCast's CLI before provisioning
+  command: /usr/local/bin/iiab-azuracast-cli azuracast:account:list
+  register: _ac_provision_accounts
+  until: _ac_provision_accounts.rc == 0
+  retries: 120
+  delay: 5
+  changed_when: false
+  failed_when: false
+  ignore_errors: true
+  when: _ac_key_file.stat.exists
+
+- name: Fail if AzuraCast is not ready for provisioning
+  fail:
+    msg: >-
+      Could not run AzuraCast's CLI before provisioning after 10 minutes
+      (rc={{ _ac_provision_accounts.rc }}):
+      {{ _ac_provision_accounts.stderr | default('') }}
+  when:
+    - _ac_key_file.stat.exists
+    - _ac_provision_accounts is defined
+    - _ac_provision_accounts.rc != 0
+
+- name: Provision AzuraCast (stations and playlists)
+  include_tasks: provision-stations.yml
+  when: _ac_key_file.stat.exists
+
+- name: Warn when AzuraCast provisioning is skipped
+  debug:
+    msg: >-
+      No API key at {{ azuracast_api_key_file }}, so IIAB skipped AzuraCast
+      provisioning.  Create an API key in AzuraCast's web UI
+      (My Account -> API Keys), save it to that file, then re-run:
+      ./runrole azuracast
+  when: not _ac_key_file.stat.exists

@@ -1,0 +1,46 @@
+---
+# Role-specific validation. The generic checks are in roles/0-init/tasks/validate_vars.yml.
+
+# "How do i fail a task in Ansible if the variable contains a boolean value?
+# I want to perform input validation for Ansible playbooks"
+# https://stackoverflow.com/questions/46664127/how-do-i-fail-a-task-in-ansible-if-the-variable-contains-a-boolean-value-i-want/46667499#46667499
+
+# We assume 0-init/tasks/validate_vars.yml has DEFINITELY been run, so no need
+# to re-check whether vars are defined here.  As Ansible vars cannot be unset:
+# https://serverfault.com/questions/856729/how-to-destroy-delete-unset-a-variable-value-in-ansible
+
+- name: Assert that "azuracast_install is sameas true" (boolean not string etc)
+  assert:
+    that: azuracast_install is sameas true
+    fail_msg: "PLEASE SET 'azuracast_install: True' e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: yes
+
+- name: Assert that "azuracast_enabled | type_debug == 'bool'" (boolean not string etc)
+  assert:
+    that: azuracast_enabled | type_debug == 'bool'
+    fail_msg: "PLEASE GIVE VARIABLE 'azuracast_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
+    quiet: yes
+
+- name: Validate AzuraCast's timezone compatibility
+  include_tasks: timezone.yml
+
+- name: Validate AzuraCast station identifiers
+  assert:
+    that:
+      - item.name is defined
+      - item.short_name | default('') is match('^[a-z][a-z0-9_-]*$')
+    fail_msg: >-
+      Each azuracast_stations entry needs a name and a short_name containing
+      a leading lowercase letter followed by lowercase letters, numbers,
+      underscores, or hyphens.
+    quiet: yes
+  loop: "{{ azuracast_stations }}"
+  loop_control:
+    label: "{{ item.short_name | default('undefined') }}"
+
+- name: Reject duplicate AzuraCast station identifiers
+  assert:
+    that:
+      - (azuracast_stations | map(attribute='short_name') | list | unique | list | length) == (azuracast_stations | length)
+    fail_msg: "Each azuracast_stations entry must have a unique short_name."
+    quiet: yes
