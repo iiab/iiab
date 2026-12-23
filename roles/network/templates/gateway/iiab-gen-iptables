@@ -219,7 +219,6 @@ do_filter6() {
     {
         echo "# BEGIN IIAB6"
         echo "*filter"
-        echo ":ufw6-before-forward - [0:0]"
         echo ":IIAB6-FORWARD - [0:0]"
         echo "-A ufw6-before-forward -j IIAB6-FORWARD"
         printf "%b" "$FWD6_RULES"
@@ -289,9 +288,15 @@ do_docker_user() {
     fi
 }
 
+# One run at a time: rules are deleted by number, so overlapping runs would
+# delete the wrong ones.
+exec 9>/run/iiab-gen-iptables.lock
+flock 9
+
 source /etc/iiab/iiab.env
 lan=$IIAB_LAN_DEVICE
 wan=$IIAB_WAN_DEVICE
+found=$(get_wan_devs)
 iiab_gateway_enabled=$IIAB_GATEWAY_ENABLED
 echo
 echo "Extracted 3 network vars from /etc/iiab/iiab.env :"
@@ -326,7 +331,7 @@ gui_port=$(iiab_var_value gui_port)
 #nginx_port=$(iiab_var_value nginx_port)
 # handled in DOCKER chains and jumps also
 azuracast_enabled=$(iiab_var_value azuracast_enabled)
-azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)100
+azuracast_ports=$(iiab_var_value azuracast_port_range_prefix)000:$(iiab_var_value azuracast_port_range_prefix)499
 azuracast_https_port=$(iiab_var_value azuracast_https_port)
 azuracast_http_port=$(iiab_var_value azuracast_http_port)
 calibre_port=$(iiab_var_value calibre_port)
@@ -460,10 +465,6 @@ if [ "$lan" != "none" ]; then
     if ! is_true "$iiab_gateway_enabled" || is_true "$gw_block_https"; then
         FWD6_RULES="${FWD6_RULES}-A IIAB6-FORWARD -i ${lan} -p tcp --dport 443 ! -d fe80::/10 -j REJECT --reject-with tcp-reset\n"
     fi
-    if is_true "$iiab_gateway_enabled"; then
-        # Delete IPv4 NAT/forwarded flows originating from the LAN subnet
-        conntrack -D -s "$lan_ip/$lan_netmask" >/dev/null 2>&1 || true
-    fi
 fi
 
 # While the portal is active (captiveportal_enabled and IIAB is NOT providing
@@ -527,18 +528,10 @@ fi
 while $IPTABLES -t nat -C PREROUTING -j IIAB-PREROUTING 2>/dev/null; do
     $IPTABLES -t nat -D PREROUTING -j IIAB-PREROUTING
 done
-if $IPTABLES -t nat -S IIAB-PREROUTING >/dev/null 2>&1; then
-    $IPTABLES -t nat -F IIAB-PREROUTING
-    $IPTABLES -t nat -X IIAB-PREROUTING
-fi
 
 while $IPTABLES -t nat -C POSTROUTING -j IIAB-POSTROUTING 2>/dev/null; do
     $IPTABLES -t nat -D POSTROUTING -j IIAB-POSTROUTING
 done
-if $IPTABLES -t nat -S IIAB-POSTROUTING >/dev/null 2>&1; then
-    $IPTABLES -t nat -F IIAB-POSTROUTING
-    $IPTABLES -t nat -X IIAB-POSTROUTING
-fi
 
 # Deleting the jump (-D ufw6-before-forward -j IIAB6-FORWARD) prevents duplicate jumps in
 # ufw6-before-forward when ip6tables-restore --noflush re-applies /etc/ufw/before6.rules.
@@ -566,6 +559,12 @@ if ! is_ufw_enabled; then
 else
     # already running
     ufw reload
+fi
+
+# ufw keeps ESTABLISHED forwarded flows open, so when the gateway is off, drop
+# the LAN's tracked flows.  conntrack takes a prefix length like /24, not a netmask.
+if [ "$lan" != "none" ] && ! is_true "$iiab_gateway_enabled"; then
+    conntrack -D -s "$lan_ip/24" >/dev/null 2>&1 || true
 fi
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
