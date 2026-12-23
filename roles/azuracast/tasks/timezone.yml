@@ -1,0 +1,54 @@
+---
+- name: Resolve the timezone used by AzuraCast
+  command:
+    argv:
+      - readlink
+      - -f
+      - "/usr/share/zoneinfo/{{ iiab_timezone }}"
+  register: _azuracast_timezone_path
+  changed_when: false
+  failed_when: false
+
+- name: Use AzuraCast's canonical timezone name when available
+  set_fact:
+    _azuracast_timezone: >-
+      {{
+        'UTC'
+        if iiab_timezone in ['UTC', 'Etc/UTC', 'Etc/UCT', 'UCT', 'Etc/Zulu', 'Zulu']
+        else (
+          _azuracast_timezone_path.stdout | trim |
+          regex_replace('^/usr/share/zoneinfo/', '')
+          if _azuracast_timezone_path.rc == 0
+          and (_azuracast_timezone_path.stdout | trim).startswith('/usr/share/zoneinfo/')
+          else iiab_timezone
+        )
+      }}
+
+- name: Check whether the AzuraCast timezone is a regular zoneinfo file
+  stat:
+    path: "/usr/share/zoneinfo/{{ _azuracast_timezone }}"
+    follow: true
+  register: _azuracast_timezone_file
+
+- name: Determine whether AzuraCast natively accepts the timezone
+  set_fact:
+    _azuracast_timezone_supported: >-
+      {{
+        (_azuracast_timezone_file.stat.isreg | default(false) | bool)
+        and (
+          _azuracast_timezone == 'UTC'
+          or _azuracast_timezone is match(
+            '^(Africa|America|Arctic|Asia|Atlantic|Australia|Europe|Indian|Pacific)/.+$'
+          )
+        )
+      }}
+
+- name: Warn when AzuraCast will not natively support the IIAB timezone
+  debug:
+    msg: >-
+      {{ '%c' | format(27) }}[31mWARNING: AzuraCast does not natively support timezone
+      {{ iiab_timezone }} (using {{ _azuracast_timezone }} for station
+      creation). AzuraCast may store UTC instead.{{ '%c' | format(27) }}[0m
+  when:
+    - >-
+      not _azuracast_timezone_supported
