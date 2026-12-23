@@ -36,6 +36,11 @@ case "${1:-}" in
     -v|--verbose) set -x ;;
 esac
 
+if ! command -v ufw version >/dev/null 2>&1; then
+    echo "ufw not found please run:"
+    echo " cd {{ iiab_dir }} && sudo ./runrole --reinstall network && sudo reboot "
+    exit 1
+fi
 # Abort if a flush or rule fails, rather than appending a partial ruleset on
 # top of the old one.
 set -e
@@ -376,17 +381,8 @@ elif [ "$ports_externally_visible" -lt 0 ] || [ "$ports_externally_visible" -gt 
     exit 1
 fi
 
-# AI says it's the other way with reload
-#ufw disable > /dev/null
-# the above was the fix for dup'ed rules
-
-# use to prevent creation of dated backup files with ufw --force reset
-#while ufw status numbered | grep -q '^\[ *[0-9]\+\]'; do
-#    ufw --force delete 1 >/dev/null
-#done
-
-# ufw status numbered and ufw delete work on the underlying rule files even
-# when UFW is inactive, preventing duplicate rules upon re-enabling.
+# ufw delete works on the underlying rule files even when UFW
+# is inactive, preventing duplicate rules upon re-enabling.
 while read -r num; do
     ufw --force delete "$num" >/dev/null
 done < <(ufw status numbered | awk -F'[][]' '/iiab-gen-iptables/ {print $2}' | sort -rn)
@@ -399,7 +395,7 @@ if [ "$lan" != "none" ]; then
 
     ufw allow in on $lan comment 'iiab-gen-iptables'
     #ufw allow out on $lan comment 'iiab-gen-iptables'
-    # claude 6
+    # bridge passthrough LAN <-> LAN traffic with bridge-nf-call-iptables loaded
     ufw route allow in on "$lan" out on "$lan" comment 'iiab-gen-iptables'
 
     # 3 or 4 IP forwarding rules replaced with default REJECT policy
@@ -484,11 +480,6 @@ elif [ "$lan" != "none" ] && is_true "$squid_enabled"; then
     NAT_PRE="${NAT_PRE}-A IIAB-PREROUTING -i ${lan} -p tcp --dport 80 ! -d ${lan_ip} -j DNAT --to-destination ${lan_ip}:3128\n"
 fi
 
-# AI corner case but might be applicable to offline
-# IIAB_WAN_DEVICE="none" Override: Right now, if a user explicitly sets IIAB_WAN_DEVICE=none
-# in /etc/iiab/iiab.env (to force offline/appliance WAN behavior even if a physical cable is
-# plugged in), if [ -n "$found" ] will still open WAN ports on any interface with a default
-# route. If IIAB_WAN_DEVICE="none" should suppress WAN rules completely, change line:
 if [ "$wan" != "none" ]; then
     found=$(get_wan_devs)
     if [ -n "$found" ]; then
@@ -564,7 +555,7 @@ fi
 # ufw keeps ESTABLISHED forwarded flows open, so when the gateway is off, drop
 # the LAN's tracked flows.  conntrack takes a prefix length like /24, not a netmask.
 if [ "$lan" != "none" ] && ! is_true "$iiab_gateway_enabled"; then
-    conntrack -D -s "$lan_ip/24" >/dev/null 2>&1 || true
+    conntrack -D -s "$lan_ip/$lan_netmask" >/dev/null 2>&1 || true
 fi
 
 # The 'iiab-internet-on|off' commands rerun this script but not the
