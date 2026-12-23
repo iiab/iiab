@@ -6,11 +6,6 @@
 # https://github.com/iiab/iiab/tree/master/roles/calibre-web#upgrading
 
 
-- name: Record (initial) disk space used
-  shell: df -B1 --output=used / | tail -1
-  register: df1
-
-
 - name: Stop 'calibre-web' systemd service for safety (RED ERROR CAN BE IGNORED!)
   systemd:
     name: calibre-web
@@ -209,20 +204,6 @@
     msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout not in ['amd64', 'arm64']
 
-- name: Install /etc/systemd/system/calibre-web.service from template
-  template:
-    src: calibre-web.service.j2
-    dest: /etc/systemd/system/calibre-web.service
-
-# proot installs are started by pdsm, not systemd.  Keep its wrapper in sync
-# when an existing install moves to the .venv layout.
-- name: Update the pdsm Calibre-Web wrapper for the .venv layout (proot)
-  copy:
-    src: roles/proot_services/files/pdsm/usr_local_pdsm/services-available/calibre-web
-    dest: /usr/local/pdsm/services-available/calibre-web
-    mode: "0755"
-  when: is_proot
-
 - name: Ensure log dir exists for Calibre-Web (proot)
   file:
     path: "{{ calibreweb_log }}"
@@ -271,35 +252,3 @@
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
       - "{{ calibreweb_home }}"
   when: not appdb.stat.exists
-
-# Keep the proot (pdsm) wrapper's settings DB path in sync with calibreweb_config
-- name: Point the pdsm Calibre-Web wrapper at {{ calibreweb_config }}/{{ calibreweb_settings_database }} (proot)
-  lineinfile:
-    path: /usr/local/pdsm/services-available/calibre-web
-    regexp: '^APP_DB_PATH='
-    line: 'APP_DB_PATH="{{ calibreweb_config }}/{{ calibreweb_settings_database }}"'
-  when: is_proot
-
-
-# RECORD Calibre-Web AS INSTALLED
-
-- name: Record (final) disk space used
-  shell: df -B1 --output=used / | tail -1
-  register: df2
-
-- name: Add 'calibreweb_disk_usage = {{ df2.stdout | int - df1.stdout | int }}' to {{ iiab_ini_file }}
-  ini_file:
-    path: "{{ iiab_ini_file }}"    # /etc/iiab/iiab.ini
-    section: calibre-web
-    option: calibreweb_disk_usage
-    value: "{{ df2.stdout | int - df1.stdout | int }}"
-
-- name: "Set 'calibreweb_installed: True'"
-  set_fact:
-    calibreweb_installed: True
-
-- name: "Add 'calibreweb_installed: True' to {{ iiab_state_file }}"
-  lineinfile:
-    path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
-    regexp: '^calibreweb_installed'
-    line: 'calibreweb_installed: True'
