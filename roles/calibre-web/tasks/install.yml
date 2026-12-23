@@ -28,10 +28,11 @@
 # Official upstream instructions:
 # apt install python3-pip python3-venv
 # https://github.com/janeczku/calibre-web/wiki/Manual-installation
-- name: "Install package: imagemagick"
+- name: "Install packages: imagemagick ffmpeg"
   package:
     name:
       - imagemagick
+      - ffmpeg
       #- python3-cryptography    # Was needed on Raspberry Pi OS (SEE iiab/calibre-web#260, janeczku/calibre-web#3183)
       #- python3-netifaces
     state: present
@@ -127,42 +128,6 @@
     chdir: "{{ calibreweb_src_path }}"
   when: calibreweb_src.stat.exists
 
-- debug:
-    msg:
-      - "NEED BETTER/EXPERIMENTAL YouTube SCRAPING?  RUN THE NEXT LINE -- for the latest yt-dlp 'nightly' release:"
-      - sudo pipx inject --pip-args='--upgrade --pre' -f library yt-dlp[default]
-
-- name: If Calibre-Web is being enhanced with audio/video "books" too, install/upgrade additional prereqs -- SEE https://github.com/iiab/calibre-web/wiki
-  shell: |
-    if [ -f {{ calibreweb_src_path }}/scripts/lb-wrapper ]; then
-        apt install ffmpeg pipx -y
-        if lb --version; then
-            if pipx list | grep -q 'xklb'; then
-                pipx uninstall xklb
-                pipx install library
-            else
-                pipx reinstall library
-            fi
-        else
-            pipx install library
-        fi
-        ln -sf /root/.local/bin/lb /usr/local/bin/lb
-        if [ -f /root/.local/share/pipx/venvs/library/bin/yt-dlp ]; then
-            ln -sf /root/.local/share/pipx/venvs/library/bin/yt-dlp /usr/local/bin/yt-dlp
-        elif [ -f /root/.local/pipx/venvs/library/bin/yt-dlp ]; then
-            ln -sf /root/.local/pipx/venvs/library/bin/yt-dlp /usr/local/bin/yt-dlp
-        else
-            echo "ERROR: yt-dlp NOT FOUND"
-        fi
-        # NEED BETTER/EXPERIMENTAL YouTube SCRAPING?  UNCOMMENT THE NEXT LINE -- for the latest yt-dlp "nightly" release:
-        # pipx inject --pip-args="--upgrade --pre" -f library yt-dlp[default]
-        #
-        # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
-        # https://pypi.org/project/yt-dlp/#history
-        cp {{ calibreweb_src_path }}/scripts/lb-wrapper /usr/local/bin/
-        chmod a+x /usr/local/bin/lb-wrapper
-    fi
-
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     requirements: "{{ calibreweb_src_path }}/requirements.txt"
@@ -183,6 +148,66 @@
 # /usr/local/calibre-web-py3/.venv/bin/python3 /usr/local/calibre-web-py3/cps.py -p /library/calibre-web/config/app.db
 # https://pip.pypa.io/en/stable/user_guide/#requirements-files
 # https://pip.pypa.io/en/latest/reference/requirements-file-format/
+
+# lb (library) and yt-dlp come from requirements.txt, into the venv above, when the checkout
+# has the audio/video feature (scripts/lb-wrapper, which janeczku/calibre-web lacks). Calibre-Web
+# runs scripts/lb-wrapper from its checkout, and scripts/yt-dlp-updater moves yt-dlp to nightly:
+# https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
+# On a box installed earlier, 'iiab-update' (with or without -f) upgrades library, sets the
+# old /usr/local/bin/lb-wrapper aside and removes pipx's copies of library and xklb.
+- name: Check whether {{ calibreweb_src_path }} has the audio/video feature (scripts/lb-wrapper)
+  stat:
+    path: "{{ calibreweb_src_path }}/scripts/lb-wrapper"
+  register: calibreweb_lb_wrapper
+
+# A link fails in red when lb or yt-dlp is missing from the venv, and the install goes on,
+# so Calibre-Web keeps serving its books.
+- name: Link lb and yt-dlp from {{ calibreweb_venv_path }}/bin into /usr/local/bin
+  file:
+    src: "{{ calibreweb_venv_path }}/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+  loop:
+    - lb
+    - yt-dlp
+  ignore_errors: True
+  when: calibreweb_lb_wrapper.stat.exists
+
+# yt-dlp needs a JavaScript runtime to download from YouTube, and looks for
+# deno by default: https://github.com/yt-dlp/yt-dlp/wiki/EJS
+# Deno publishes builds for amd64 and arm64 only (none for 32-bit armhf).
+# yt-dlp looks for deno in its own venv, then on PATH: the link in
+# /usr/local/bin is what a yt-dlp installed elsewhere (pipx) finds.
+# A failure shows in the output, without stopping the install.
+- name: Install or upgrade deno (~100 MB) into {{ calibreweb_venv_path }}, so yt-dlp can download from YouTube -- on amd64 and arm64
+  pip:
+    name: deno
+    state: latest
+    virtualenv: "{{ calibreweb_venv_path }}"    # /usr/local/calibre-web-py3/.venv
+    extra_args: --no-cache-dir --prefer-binary
+  register: calibreweb_deno
+  ignore_errors: True
+  when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout in ['amd64', 'arm64']
+
+- name: Check /usr/local/bin/deno (a deno the admin put there is kept)
+  stat:
+    path: /usr/local/bin/deno
+  register: calibreweb_deno_bin
+  when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout in ['amd64', 'arm64']
+
+# Python < 3.10 gets an empty 0.0.0 deno package, with no bin/deno: the link then fails, shown in red.
+- name: Link deno from {{ calibreweb_venv_path }}/bin into /usr/local/bin
+  file:
+    src: "{{ calibreweb_venv_path }}/bin/deno"
+    dest: /usr/local/bin/deno
+    state: link
+  ignore_errors: True
+  when: calibreweb_deno is succeeded and calibreweb_deno is not skipped and (not calibreweb_deno_bin.stat.exists or calibreweb_deno_bin.stat.islnk)
+
+- name: "WARNING: Deno has no 32-bit armhf build, so YouTube downloads may fail here"
+  debug:
+    msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
+  when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout not in ['amd64', 'arm64']
 
 - name: Install /etc/systemd/system/calibre-web.service from template
   template:

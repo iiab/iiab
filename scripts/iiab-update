@@ -73,23 +73,8 @@
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
         if [[ $1 == "-f" || $1 == "--fast" ]]; then
-            echo -e "\e[4mChecking if an older version of 'library' (formerly 'xklb') exists...\e[0m"
-            if pipx list | grep -q 'xklb'; then
-                echo -e "\e[4mOlder version 'xklb' detected. Now running: pipx uninstall xklb\e[0m"
-                pipx uninstall xklb
-            fi
-            echo -e "\e[4mNow running: pipx uninstall library    # THIS ALSO UNINSTALLS yt-dlp\e[0m\n"
-            pipx uninstall library || true
-            echo -e "\n\e[4mNow running: pipx install library      # THIS ALSO INSTALLS yt-dlp\e[0m\n"
-            pipx install library
-            echo -e "\n\e[4mNow running: yt-dlp --version\e[0m\n"
-            yt-dlp --version
-            echo -e '\n\e[4mNeed better YouTube scraping? Run this for the latest yt-dlp "nightly" release:\e[0m\n\n\e[1mpipx inject --pip-args="--upgrade --pre" -f library yt-dlp[default]\e[0m\n'
-            # Need better YouTube scraping? Run this for the latest yt-dlp "nightly" release:
-            # pipx inject --pip-args="--upgrade --pre" -f library yt-dlp[default]
-            #
-            # https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
-            # https://pypi.org/project/yt-dlp/#history
+            # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
+            # "nightly" release: https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
             #
             # 2026-12-07: The venv now lives in .venv; an old install (root
             # pyvenv.cfg) is migrated by ./runrole --reinstall calibre-web.
@@ -103,19 +88,83 @@
                     echo -e "\n\e[41;1mIn $calibreweb_src, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
                     exit 1
                 fi
+                if systemctl is-active -q calibre-web; then
+                    calibreweb_was_active=1
+                fi
                 echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
                 systemctl stop calibre-web
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
                 "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
-                echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
-                systemctl restart calibre-web
+                # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
+                # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
+                case $(dpkg --print-architecture) in
+                    amd64|arm64)
+                        if [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
+                            echo -e "\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60\e[0m\n"
+                            if "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60 > /dev/null && [[ -x $calibreweb_venv/bin/deno ]]; then
+                                if [[ -L /usr/local/bin/deno || ! -e /usr/local/bin/deno ]]; then
+                                    ln -sf "$calibreweb_venv/bin/deno" /usr/local/bin/deno
+                                fi
+                            else
+                                echo -e "\n\e[41;1mdeno could not be installed, so YouTube downloads may fail.\e[0m\n"
+                            fi
+                        fi
+                        ;;
+                esac
             fi
         else
             cd /opt/iiab/iiab
             echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web\e[0m\n"
             ./runrole --reinstall calibre-web
+        fi
+
+        # The role installs lb (library) and yt-dlp into the venv.  An existing
+        # box gets the latest library here, with or without -f, and drops what
+        # earlier installs left behind.
+        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+            echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c $calibreweb_src/requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
+            "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
+                || echo "library could not be upgraded"
+            # Without its timestamp, yt-dlp-updater runs on the next download.
+            rm -f "$calibreweb_src/scripts/stamp-yt-dlp-update.timer"
+            # Link lb and yt-dlp for the command line (an lb or yt-dlp the
+            # admin put there is kept), then remove pipx's copies.
+            for b in lb yt-dlp; do
+                if [[ -L /usr/local/bin/$b || ! -e /usr/local/bin/$b ]]; then
+                    ln -sf "$calibreweb_venv/bin/$b" /usr/local/bin/$b
+                fi
+            done
+            if command -v pipx > /dev/null; then
+                for p in library xklb; do
+                    if pipx list --short 2> /dev/null | grep -q "^$p "; then
+                        echo -e "\e[4mNow running: pipx uninstall $p\e[0m\n"
+                        pipx uninstall $p || echo "pipx uninstall $p failed"
+                    fi
+                done
+            fi
+            echo -e "\e[4mNow running: $calibreweb_venv/bin/yt-dlp --version    # the next download updates it\e[0m\n"
+            "$calibreweb_venv/bin/yt-dlp" --version || true
+        elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
+            echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
+        fi
+        # Once cps/constants.py sets LB_WRAPPER, Calibre-Web runs the
+        # scripts/lb-wrapper of its checkout.  The old copy is set aside, not
+        # executable, as it may hold an admin's own options -- unless the
+        # service still points to it.
+        if grep -q "^LB_WRAPPER" "$calibreweb_src/cps/constants.py" 2> /dev/null && [[ -e /usr/local/bin/lb-wrapper ]] \
+            && ! systemctl show calibre-web -p Environment | grep -q "LB_WRAPPER=/usr/local/bin/lb-wrapper"; then
+            echo -e "\e[4mNow running: mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak\e[0m\n"
+            mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak
+            # chmod would follow a link into the checkout
+            [[ -L /usr/local/bin/lb-wrapper.bak ]] || chmod a-x /usr/local/bin/lb-wrapper.bak
+        fi
+        # Last, as pip changes the venv that Calibre-Web starts from.  Skipped
+        # with 'calibreweb_enabled: False', unless -f stopped it above.
+        if [[ -n $calibreweb_was_active ]] || systemctl is-enabled -q calibre-web; then
+            echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
+            systemctl restart calibre-web
         fi
     fi
 
