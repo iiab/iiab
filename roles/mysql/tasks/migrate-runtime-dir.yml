@@ -1,0 +1,49 @@
+# 8.3-era compat: upgraded installs may still have the oneshot and/or the
+# /etc/tmpfiles.d/mariadbd-compat.conf rule whose /run/mariadbd symlink older
+# roles' templates were rendered against.  Keep that symlink working via a
+# drop-in, but only for those installs: mariadb_socket now follows the OS (see
+# vars/default_vars.yml), so fresh installs need neither -- and on newer OS's
+# /run/mariadbd is MariaDB's own runtime dir, which such a symlink must never
+# shadow.
+#
+# This runs even when 'mysql_installed' is already True, so upgrades and
+# 'runrole mysql' migrate existing installs too.
+- name: Check for the 8.3-era /run/mariadbd symlink oneshot
+  stat:
+    path: /etc/systemd/system/mariadb-runtime-directory-symlink.service
+  register: mariadb_legacy_symlink_unit
+
+- name: Check for the 8.3-era /run/mariadbd tmpfiles rule
+  stat:
+    path: /etc/tmpfiles.d/mariadbd-compat.conf
+  register: mariadb_legacy_tmpfiles_rule
+
+- name: Keep /run/mariadbd working for installs that still have 8.3-era compat files
+  when:
+    - not is_proot
+    - mariadb_legacy_symlink_unit.stat.exists or mariadb_legacy_tmpfiles_rule.stat.exists
+  block:
+    - name: Create systemd drop-in dir for mariadb.service
+      file:
+        path: /etc/systemd/system/mariadb.service.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Create drop-in to symlink dir /run/mariadbd -> /run/mysqld
+      copy:
+        dest: /etc/systemd/system/mariadb.service.d/iiab-runtime-directory-symlink.conf
+        content: |
+          [Service]
+          ExecStartPost=-+/usr/bin/sh -c 'if [ -d /run/mysqld ] && [ ! -e /run/mariadbd ] && [ ! -L /run/mariadbd ]; then ln -s /run/mysqld /run/mariadbd; fi'
+
+- name: Remove the 8.3-era /run/mariadbd symlink oneshot and tmpfiles rule
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - /etc/systemd/system/mariadb-runtime-directory-symlink.service
+    - /etc/systemd/system/multi-user.target.wants/mariadb-runtime-directory-symlink.service
+    - /etc/tmpfiles.d/mariadbd-compat.conf
+  when: not is_proot
