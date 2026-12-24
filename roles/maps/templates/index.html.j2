@@ -300,37 +300,40 @@
             async function getWorldMapLayers (originalLayers) {
                 const worldPmtilesFiles = await worldMap.pmtilesFiles
                 if (worldPmtilesFiles.vector && worldPmtilesFiles.vector.maxzoom === 6) {
-                    // TODO - maybe we need a unique name for it. "Enhanced z6" or something.
                     let worldLayers = [];
                     originalLayers.forEach(originalLayer => {
-                        // We've altered the tile generation script in Planetiler to include data
-                        // for named rivers and canals at z6 when generating the z6 version of our
-                        // world map. For other maps they are only included at higher zoom levels. However
-                        // actually showing them at z6 looks bad, so we're adding a higher minzoom
-                        // to all rivers and canals to bring the behavior closer to what it was.
-                        // For z11 or z14 maps, this shouldn't change anything either. Unnamed rivers
-                        // don't get included until z12 so it won't be in the z6 world map.
+                        // This osm-z6 is generated ourselves with Planetiler based on an altered
+                        // version of maps.black's configuration. We promoted a few items to show
+                        // up in z6 tiles that would otherwise show up in higher zoom levels.
                         //
-                        // This has one exception though, which is rivers added from Natural Earth
-                        // (yes, even in the "OSM" maps). Those are added to the tiles as early as
-                        // zoom level 4, which we did not change. However, we did add a marker to
-                        // indicate their importance ("subclass" = "low-zoom"). Here in the
-                        // front end, we use the marker to create a new layer where we don't add a
-                        // higher minzoom, so it still displays them at z4.
-
-                        // For all other canal or river related layers, add a minzoom of 9. The "low-zoom" rivers
-                        // should still be in the normal river layer, but they won't show up given a minzoom of 9.
-                        // I think normally the named rivers would show up at 9 and all canals would show up at 12, but
-                        // let's just keep it simple. Anything smaller than canals wouldn't show up in the data for osm-z6.
+                        // However, we generally still want those elements to appear at those higher
+                        // zoom levels. So, we set some minzooms to roughly maintain that previous
+                        // behavior. We also make a few other tweaks.
 
                         if (originalLayer['source-layer'] === "waterway") {
-                            // Create a low-zoom-specific river layer that doesn't add a minzoom. Copy the
-                            // layer that these rivers would normally show up in and filter for them specifically.
-                            // Note that this is an *additional* layer, not a replacement like most of the layers created in this function.
+                            // We promoted *named* rivers and canals to z6 tiles. Showing them at z6 is too
+                            // much, so we put them at z9. Unnamed rivers don't get included until z12 so it
+                            // won't be in the z6 world map. So, if we set *all* rivers and canals to z9 it
+                            // works out. (I think normally the named rivers would show up at 9 and all
+                            // canals would show up at 12, but let's just keep it simple.)
+                            //
+                            // This has one exception though, which is rivers added from Natural Earth
+                            // (yes, even in the "OSM" maps). Those are added to the tiles as early as
+                            // zoom level 4, which we did not change. However, we did add a marker to
+                            // indicate their importance ("subclass" = "low-zoom"). Here in the
+                            // front end, we use the marker to create a new layer where we don't add a
+                            // minzoom of 9, so it still displays them at z4.
+                            //
+                            // The "low-zoom" rivers should still be selected by the `filter` in the normal river
+                            // layer, but the minzoom of 9 filters them out.
                             if (
                               originalLayer.id === "waterway_river" || // from "natural" aka "openfreemap/liberty" theme
                               originalLayer.id === "waterway-river"    // from "political" aka "qwant/basic" theme
                             ) {
+                                // First, create th low-zoom-specific river layer that doesn't add a minzoom. Copy the
+                                // layer that these rivers would normally show up in and add "low-zoom" to the filter.
+                                // Note that this is an *additional* layer, not a replacement like most of the layers
+                                // created in this function.
                                 worldLayers.push(
                                   {
                                     ...originalLayer,
@@ -344,22 +347,27 @@
                                 )
                             }
 
-                            // If there's a > 9 minzoom, leave it there, we don't want to show things sooner than designed.
-                            // Other than "very important" rivers, we don't expect any < 9 minzooms.
-                            // So, just set it to 9 if there's nothing set.
+                            // For all waterway layers (including the one we just copied above), set minzoom 9 if it
+                            // doesn't already have a minzoom. I think the rivers that we altered in Planetiler will
+                            // show up in a couple different waterway layers, so let's just get all of them. Other
+                            // than the "low-zoom" rivers I don't think there are any waterways that should show up
+                            // before zoom 9.
                             if (originalLayer.minzoom === undefined) {
                                 worldLayers.push({...originalLayer, minzoom: 9})
                             } else {
                                 worldLayers.push(originalLayer)
                             }
                         } else if (originalLayer.id === "landuse-aerodrome") {
-                            // Similarly for airports and railroads. Since we are bumping them to z6, we make sure the
-                            // front end only shows them at a higher zoom level to keep things from getting crowded.
-
+                            // Similarly for airports. Since we are bumping them to z6, we make sure the front end
+                            // only shows them at a higher zoom level to keep things from getting crowded.
+                            //
                             // Most airport related layers have minzooms already but we add one to this specific layer
                             // (which exists in one specific style)
                             worldLayers.push({...originalLayer, minzoom: 9})
                         } else if (originalLayer['source-layer'] === "transportation" && originalLayer.id.includes("rail")) {
+                            // Similarly for railroads. Since we are bumping them to z6, we make sure the front end
+                            // only shows them at a higher zoom level to keep things from getting crowded.
+                            //
                             // I think none of these layers have a minzoom set, but just in case don't overwrite one that's there.
                             if (originalLayer.minzoom === undefined) {
                                 worldLayers.push({...originalLayer, minzoom: 8})
@@ -367,20 +375,23 @@
                                 worldLayers.push(originalLayer)
                             }
                         } else if (originalLayer.type === 'symbol') {
-                            // Finally, all the new lake and river labels are overwhelming somehow when zoomed in. Just
-                            // hide all the symbols after zoom 15. There's not much to see past there on z6 file anyway.
+                            // Finally, all the new lake and river labels are overwhelming somehow when zoomed in,
+                            // causing slowdown and even crashes. Just hide all the symbols after zoom 15. There's
+                            // not much to see past there on z6 file anyway.
                             if (originalLayer.maxzoom === undefined) {
                                 worldLayers.push({...originalLayer, maxzoom: 15})
                             } else {
                                 worldLayers.push(originalLayer)
                             }
                         } else {
-                            // For any layers that we missed, add it in the original order
+                            // For any layers that we didn't address, add it unaltered and in the original order
                             worldLayers.push(originalLayer)
                         }
                     })
                     return worldLayers
                 } else {
+                    // If we're not on osm-z6, we use the normal (if truncated) maps.black
+                    // pmtiles files, so we don't need to tweak the style
                     return [...originalLayers]
                 }
             }
@@ -390,11 +401,13 @@
                 const fqrs = await downloadedFQRegions
                 let fqrLayers = [];
 
+                // Make an FQR version of each of the "original" layers (i.e. not the possibly-altered
+                // layers returned by `getWorldMapLayers`).
+
                 Object.keys(fqrs.regions).forEach(fqrName => {
                     const region = fqrs.regions[fqrName]
                     const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
 
-                    // Make an FQR version of each layer
                     originalLayers.map(originalLayer => {
                         if (originalLayer.source === DATA_KEYS.S2) {
                             if (region.pmtilesFiles.satellite) {
@@ -463,9 +476,10 @@
                 patchResource: async handlerResult => {
                     const style = handlerResult && handlerResult.data
                     if (style && style.sources && !style.iiabPatched) {
-                        // We try to do this in a functional style: create new sources and set them back to
-                        // `style.sources` rather than editing them in place, to avoid the changes to the
-                        // world map sources inadvertently affecting the FQR sources.
+                        // Make some tweaks to world map sources, and also make new FQR sources based on the
+                        // world map sources. We try to do this in a functional style: create new sources and
+                        // set them back to `style.sources` rather than editing them in place, to avoid the
+                        // changes to the world map sources inadvertently affecting the FQR sources.
                         const originalSources = style.sources
                         style.sources = {
                           ...await getWorldMapSources(originalSources),
@@ -479,14 +493,16 @@
                             }
                         })
 
-                        // Create FQR layers by copying the same from the world map.
+                        // Possibly tweak world map layers, and also create FQR layers by copying the same
+                        // from the world map.
+                        // 
                         // Order of layers matters. We want the FQR layers to be after the world map layers
                         // so the FQR shows up on top. We also want all of the FQR layers to be in the same
                         // order as their world map counterpart so it shows up correctly.
                         //
-                        // There's one exception though, which is that we want all satellite, world or FQR,
-                        // to be the bottom layers. This is because the world vector may in some cases be
-                        // on top of an FQR satellite in hybrid mode.
+                        // There's one exception though, which is that we want all satellite, world or FQR, to
+                        // be the bottom layers. This is because the world vector may in some cases be combined
+                        // with FQR satellite in hybrid mode, so we want to make sure vector is on top.
                         //
                         // We try to do this in a functional style: create new layers and set them back to
                         // `style.layers` rather than editing them in place, to avoid the changes to the
