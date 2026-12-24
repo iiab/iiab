@@ -110,7 +110,7 @@ If the portal backend is unavailable, its NGINX server answers probe requests wi
 
 For direct runs, use `--log-probes` (or `--log-urls`) or set `CAPTIVE_PORTAL_LOG_PROBES=1`. The `--log-file` option writes these entries to a rotating file.
 
-The Admin Console is a separate Gunicorn service, `admin-console-gunicorn.service`, on the Unix socket `/run/admin-console/gunicorn.sock`. Neither Gunicorn instance uses TCP port `9090`.
+The Admin Console remains a separate socket-activated uWSGI instance, `uwsgi-app@admin-console.service`, on the Unix socket `/run/uwsgi/admin-console.socket`. The Captive Portal's Gunicorn service does not use TCP port `9090`.
 
 ## Extending and Debugging
 
