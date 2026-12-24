@@ -19,9 +19,10 @@ const RTL_LANGS = ["ar", "fa"];
 // (Norwegian Bokmal and Nynorsk use the Norwegian page)
 const LANG_ALIASES = { nb: "no", nn: "no" };
 
-// The page code for a browser language tag such as "nb-NO" or "pt-BR"
+// The page code for a browser language tag such as "nb-NO" or "pt-BR".
+// Use all of the first part: "kok-IN" (Konkani) is not "ko" (Korean).
 function pageLang(tag) {
-  const base = (tag || "").slice(0, 2).toLowerCase();
+  const base = (tag || "").split("-")[0].toLowerCase();
   return LANG_ALIASES[base] || base;
 }
 
