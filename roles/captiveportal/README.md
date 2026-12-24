@@ -41,7 +41,7 @@ The role uses these files:
 
 ### Gunicorn Service and Socket
 
-The `captiveportal-gunicorn.service` unit runs Gunicorn as the web server user (`apache_user`, typically `www-data`). Its socket listens on `/run/captiveportal/gunicorn.sock`, and the generated captive portal NGINX configuration proxies to that socket over HTTP.
+The `captiveportal-gunicorn.service` unit runs Gunicorn as the dynamic user `www-captiveportal` in the web server group (`apache_user`, typically `www-data`). Its socket listens on `/run/captiveportal/gunicorn.sock`, which NGINX can reach through that group, and the generated captive portal NGINX configuration proxies to that socket over HTTP. Running under a separate user prevents the portal from reaching the Admin Console's root command socket.
 
 Gunicorn is installed in `/usr/local/gunicorn` instead of using the distro `python3-gunicorn` package. Debian trixie provides Gunicorn 23.0, which does not support the service's `--no-control-socket` option; Ubuntu 26.04+ provides 25.1 or later. The role therefore requires `gunicorn>=25.1` for consistent behavior on both distributions.
 
