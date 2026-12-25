@@ -1,0 +1,55 @@
+# Runs on every apply, after install.yml (when that runs). It renders the
+# page from the files of the role and does not use the network: a new
+# translation gets to an installed box without a new download of the APK.
+
+- name: Make content directory
+  file:
+    path: "{{ code_data_root_content }}"
+    state: directory
+    mode: "0755"
+
+- name: Copy static assets
+  copy:
+    src: static/
+    dest: "{{ code_data_root_static }}"
+
+# The date on the page is the date of the APK download, not the date of this
+# run: a new text must not change it.
+- name: Read the date of the APK download from {{ code_apk_date_file }}
+  slurp:
+    src: "{{ code_apk_date_file }}"
+  register: code_apk_date_read
+  failed_when: false
+
+# Fallback for an APK that an older version of this role downloaded: that
+# version wrote no date file, so use the time of the APK file.
+- name: Look at the APK file, because there is no date file
+  stat:
+    path: "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}"
+  register: code_apk_file
+  when: code_apk_date_read.content is undefined
+
+- name: Set the date of the APK download
+  set_fact:
+    code_apk_date: >-
+      {{ (code_apk_date_read.content | b64decode | trim) if code_apk_date_read.content is defined
+         else ('%Y-%m-%d' | strftime(code_apk_file.stat.mtime | int)) if code_apk_file.stat.exists | default(false)
+         else 'unknown' }}
+
+- name: Tell that the date comes from the fallback
+  debug:
+    msg: "FALLBACK: there is no {{ code_apk_date_file }}, so the page shows the date of the APK file ({{ code_apk_date }}). Run './runrole --reinstall code' to download the newest APK and record its date."
+  when: code_apk_date_read.content is undefined
+
+- name: Make index.html file
+  template:
+    src: "index.html.j2"
+    dest: "{{ code_serve_path }}/index.html"
+    mode: "0644"
+
+- name: Render localized Markdown content files
+  template:
+    src: "content/{{ item }}.md.j2"
+    dest: "{{ code_data_root_content }}/{{ item }}.md"
+    mode: "0644"
+  loop: "{{ code_langs }}"

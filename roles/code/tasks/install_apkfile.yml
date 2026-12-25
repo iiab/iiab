@@ -5,23 +5,93 @@
     # mode: 0755
 
 ### Current release - arm64 ###
-- name: Download arch arm 64-bits APK
-  command: >
-    curl -fL -C -
-    --connect-timeout {{ download_timeout | default(60) }}
-    --retry 10
-    --retry-delay 5
-    --retry-all-errors
-    --speed-time 30
-    --speed-limit 1024
-    -o "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}"
-    "{{ code_download_apk_64_redirect }}"
-  args:
-    creates: "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}"
-  register: apk_download_64
-  retries: 5
-  delay: 10
-  until: apk_download_64 is succeeded
+# install.yml runs on the first install and on --reinstall. Each time, get the
+# newest APK and record the date: the page says "latest as of <date>".
+- name: Remove a partial APK download of an earlier run
+  file:
+    path: "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}.part"
+    state: absent
+
+- name: Look for an APK of an earlier install
+  stat:
+    path: "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}"
+  register: code_apk_old
+
+# The old APK stays until the new one is complete and correct. An APK is a
+# zip file: read each entry and check its CRC, and look for the manifest.
+# If the download or the check fails, the box keeps its old APK and the role
+# continues (the page still renders). With no old APK, the role stops.
+- name: Download and check the new APK, then put it in place of the old APK
+  block:
+    - name: Download arch arm 64-bits APK
+      command: >
+        curl -fL -C -
+        --connect-timeout {{ download_timeout | default(60) }}
+        --retry 10
+        --retry-delay 5
+        --retry-all-errors
+        --speed-time 30
+        --speed-limit 1024
+        -o "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}.part"
+        "{{ code_download_apk_64_redirect }}"
+      register: apk_download_64
+      retries: 5
+      delay: 10
+      until: apk_download_64 is succeeded
+
+    - name: Check that the downloaded APK is complete and not damaged
+      command:
+        argv:
+          - python3
+          - -c
+          - |
+            import sys, zipfile
+            try:
+                z = zipfile.ZipFile(sys.argv[1])
+                bad = z.testzip()
+            except Exception as e:
+                sys.exit("not a complete zip file (%s)" % e)
+            if bad:
+                sys.exit("damaged entry: %s" % bad)
+            if "AndroidManifest.xml" not in z.namelist():
+                sys.exit("no AndroidManifest.xml")
+          - "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}.part"
+      changed_when: false
+
+    - name: Put the new APK in place of the old APK
+      command: mv -f "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}.part" "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}"
+
+    # 'date' and not ansible_date_time: proot does not gather that fact.
+    - name: Get the date of the APK download
+      command: date -u +%Y-%m-%d
+      register: code_apk_download_date
+      changed_when: false
+
+    - name: Record the date of the APK download in {{ code_apk_date_file }}
+      copy:
+        content: "{{ code_apk_download_date.stdout }}\n"
+        dest: "{{ code_apk_date_file }}"
+        mode: "0644"
+
+  rescue:
+    - name: Remove the failed or bad download
+      file:
+        path: "{{ code_data_root_apk }}/{{ code_apk_64bit_filename }}.part"
+        state: absent
+
+    # The last line of stderr has the reason (curl or the APK check).
+    - name: Keep the reason of the failure
+      set_fact:
+        code_apk_error: "{{ (ansible_failed_result.stderr_lines | default([]) | select | list | last) | default(ansible_failed_result.msg) }}"
+
+    - name: Stop, because there is no APK
+      fail:
+        msg: "No APK from {{ code_download_apk_64_redirect }}, and there is no old APK to keep. Reason: {{ code_apk_error }}"
+      when: not code_apk_old.stat.exists
+
+    - name: "WARNING: no new APK, the old APK stays"
+      debug:
+        msg: "WARNING: no new APK from {{ code_download_apk_64_redirect }}. The old APK and its date did not change. When the network works, run './runrole --reinstall code' again. Reason: {{ code_apk_error }}"
 
 ### Future release - arm32 ###
 #- name: Download arch arm 32-bits APK
