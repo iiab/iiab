@@ -1,3 +1,9 @@
+{%- macro sd_escape(value) -%}
+{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}
+{%- endmacro -%}
+{%- macro sd_path(value) -%}
+{{ value | string | replace('\\', '\\\\') | replace(' ', '\\x20') | replace('\t', '\\x09') | replace('\n', '\\x0a') | replace('\r', '\\x0d') | replace('"', '\\x22') | replace("'", '\\x27') | replace('%', '%%') }}
+{%- endmacro -%}
 [Unit]
 Description=Calibre-Web
 After=network.target
@@ -15,14 +21,15 @@ CacheDirectory=calibre-web
 CacheDirectoryMode=0750
 RuntimeDirectory=calibre-web
 RuntimeDirectoryMode=0750
-WorkingDirectory={{ calibreweb_state_dir }}
-Environment=TMPDIR=/library/downloads/calibre-web
-Environment=HOME={{ calibreweb_state_dir }}
-Environment=CALIBRE_DBPATH={{ calibreweb_config }}
-Environment=XKLB_LOG_FILE={{ calibreweb_xklb_log }}
+WorkingDirectory={{ sd_path(calibreweb_state_dir) }}
+Environment="TMPDIR=/library/downloads/calibre-web"
+Environment="HOME={{ sd_escape(calibreweb_state_dir) }}"
+Environment="CALIBRE_DBPATH={{ sd_escape(calibreweb_config) }}"
+Environment="XKLB_LOG_FILE={{ sd_escape(calibreweb_xklb_log) }}"
+Environment="CACHE_DIRECTORY={{ sd_escape(calibreweb_cache_dir) }}"
 {% if calibreweb_gs_profile.stat.exists %}
 {# tasks/install.yml installs gs here: it runs Ghostscript in a bubblewrap mount namespace #}
-Environment=PATH={{ calibreweb_gs_wrapper_dir }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+Environment="PATH={{ sd_escape(calibreweb_gs_wrapper_dir) }}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin"
 {% endif %}
 # Recreate the downloads folder if it was deleted (ReadWritePaths needs it to
 # exist).  Ignore chown/chmod failures on FAT/exFAT, where they are not allowed.
@@ -30,8 +37,8 @@ ExecStartPre=+/usr/bin/mkdir -p /library/downloads/calibre-web
 ExecStartPre=-+/usr/bin/chown {{ calibreweb_user }}:{{ calibreweb_group }} /library/downloads/calibre-web
 ExecStartPre=-+/usr/bin/chmod 0750 /library/downloads/calibre-web
 # A manual yt-dlp update run as root can leave its timestamp owned by root.
-ExecStartPre=-+/usr/bin/chown -h {{ calibreweb_user }}:{{ calibreweb_group }} {{ calibreweb_src_path }}/scripts/stamp-yt-dlp-update.timer
-ExecStart={{ calibreweb_venv_path }}/bin/python3 {{ calibreweb_exec_path }} -p {{ calibreweb_config }}/{{ calibreweb_settings_database }}
+ExecStartPre=-+/usr/bin/chown -h {{ calibreweb_user }}:{{ calibreweb_group }} "{{ sd_escape(calibreweb_src_path) }}/scripts/stamp-yt-dlp-update.timer"
+ExecStart="{{ sd_escape(calibreweb_venv_path) }}/bin/python3" "{{ sd_escape(calibreweb_exec_path) }}" -p "{{ sd_escape(calibreweb_config) }}/{{ sd_escape(calibreweb_settings_database) }}"
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=yes
@@ -51,12 +58,15 @@ LockPersonality=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 {% for folder in calibreweb_library_folders %}
-ReadWritePaths={{ folder if loop.first else '-' ~ folder }}
+ReadWritePaths={{ '-' if not loop.first else '' }}{{ sd_path(folder) }}
 {% endfor %}
-ReadWritePaths=/library/downloads
-ReadWritePaths={{ calibreweb_log_dir }}
-ReadWritePaths={{ calibreweb_venv_path | realpath }}
-ReadWritePaths=-{{ calibreweb_src_path }}/scripts/stamp-yt-dlp-update.timer
+ReadWritePaths={{ sd_path(calibreweb_config | realpath) }}
+ReadWritePaths={{ sd_path(calibreweb_state_dir | realpath) }}
+ReadWritePaths={{ sd_path(calibreweb_cache_dir | realpath) }}
+ReadWritePaths=-{{ sd_path('/library/downloads/calibre-web') }}
+ReadWritePaths={{ sd_path(calibreweb_log_dir | realpath) }}
+ReadWritePaths={{ sd_path(calibreweb_venv_path | realpath) }}
+ReadWritePaths=-{{ sd_path(calibreweb_src_path) }}/scripts/stamp-yt-dlp-update.timer
 
 [Install]
 WantedBy=multi-user.target
