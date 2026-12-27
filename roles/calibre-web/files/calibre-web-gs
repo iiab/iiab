@@ -1,0 +1,146 @@
+#!/bin/bash
+# Ghostscript wrapper for Calibre-Web.
+# Ubuntu 26.04+ confines /usr/bin/gs with AppArmor profile /etc/apparmor.d/gs.
+# That profile allows /tmp, but not Calibre-Web's temporary folder
+# /library/downloads/calibre-web, where ImageMagick keeps the uploaded PDF and
+# asks Ghostscript to write the page.  Instead of adding that folder to the
+# system-wide profile, run Ghostscript in a bubblewrap sandbox with only the
+# files it was given (read-only) and its output folder under /tmp, which the
+# stock profile already allows.  Other files in the temporary folder stay
+# hidden from Ghostscript, and the rest of the system keeps using the
+# unmodified AppArmor profile.  Works with Calibre-Web's unprivileged service
+# user, including under the service's systemd sandbox.
+set -uo pipefail
+
+root=/library/downloads/calibre-web
+root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
+euid=$(id -u)
+if ! command -v bwrap >/dev/null 2>&1 ||
+   ! bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp -- true >/dev/null 2>&1; then
+    logger -t calibre-web-gs "bubblewrap sandbox unavailable; running Ghostscript without it" 2>/dev/null || true
+    exec /usr/bin/gs "$@"
+fi
+tmp=$(mktemp -d /tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+scratch=""
+outstage=""
+cleanup() {
+    [ -n "$outstage" ] && rm -rf -- "$outstage"
+    [ -n "$scratch" ] && rm -rf -- "$scratch"
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+mkdir -p "$tmp/out" || exit 1
+chmod 700 "$tmp" "$tmp/out"
+
+in_root() {
+    case "$1" in
+        "$root"|"$root"/*|"$root_real"|"$root_real"/*) return 0 ;;
+    esac
+    return 1
+}
+
+orig_outarg=""
+orig_outdir=""
+rewrite_out=0
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            p=${a#-sOutputFile=}
+            if [[ "$p" == "$root"/* || "$p" == "$root_real"/* ]]; then
+                dir=${p%/*}
+                real=$(readlink -f -- "$dir" 2>/dev/null) || real=""
+                if [ -n "$real" ] && in_root "$real"; then
+                    orig_outarg=$p
+                    orig_outdir=$dir
+                    rewrite_out=1
+                fi
+            fi
+            ;;
+    esac
+done
+
+binds=()
+newargs=()
+if [ "$rewrite_out" = 1 ]; then
+    outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
+    chmod 700 "$outstage"
+    # AppArmor's /tmp rule only applies to files owned by the user running gs.
+    # On a FAT disk mounted with uid=1000, files in the temp folder belong to
+    # someone else, so stage there and put the result back afterwards.
+    if [ "$(stat -c %u -- "$outstage" 2>/dev/null)" != "$euid" ]; then
+        rm -rf -- "$outstage"
+        scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+        outstage="$scratch/out"
+        mkdir -p "$outstage" || exit 1
+        chmod 700 "$scratch" "$outstage"
+    fi
+    binds+=(--bind "$outstage" "$tmp/out")
+    base=${orig_outarg##*/}
+    newargs+=("-sOutputFile=$tmp/out/$base")
+fi
+
+n=0
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            if [ "$rewrite_out" = 1 ]; then
+                case "${a#-sOutputFile=}" in
+                    "$root"/*|"$root_real"/*) continue ;;
+                esac
+            fi
+            newargs+=("$a")
+            ;;
+        -f*)
+            p=${a#-f}
+            candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
+            if [ -n "$candidate" ] && [ -f "$candidate" ] && in_root "$candidate"; then
+                src=$candidate
+                if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
+                    [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+                    chmod 700 "$scratch"
+                    cp -- "$src" "$scratch/in$n" || exit 1
+                    src="$scratch/in$n"
+                    chmod 600 "$src" 2>/dev/null || true
+                fi
+                : > "$tmp/in$n" || exit 1
+                chmod 600 "$tmp/in$n"
+                binds+=(--ro-bind "$src" "$tmp/in$n")
+                newargs+=("-f$tmp/in$n")
+                n=$((n+1))
+            else
+                newargs+=("$a")
+            fi
+            ;;
+        *) newargs+=("$a") ;;
+    esac
+done
+
+# Nothing in Calibre-Web's temporary folder: Ghostscript can reach the files itself
+[ ${#binds[@]} -gt 0 ] || { cleanup; exec /usr/bin/gs "$@"; }
+
+# Hide the rest of Calibre-Web's data from Ghostscript after the needed files
+# above have been mounted.  --unshare-all also removes its network access.
+# No --proc: /proc is hidden too, and gs does not need it.
+hides=()
+for d in /library /home /root /srv /media /mnt /opt /proc /var/tmp /var/log /var/lib/calibre-web "$root_real"; do
+    [ -d "$d" ] && [ ! -L "$d" ] && hides+=(--tmpfs "$d")
+done
+
+bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp \
+    --setenv TMPDIR /tmp \
+    "${binds[@]}" "${hides[@]}" \
+    -- /usr/bin/gs "${newargs[@]}"
+rc=$?
+
+if [ "$rc" = 0 ] && [ "$rewrite_out" = 1 ]; then
+    # Take only the pages that ImageMagick asked for, e.g. magick-XXXX%d
+    shopt -s nullglob
+    for f in "$outstage/${base%%%*}"*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        mv -f -- "$f" "$orig_outdir/" 2>/dev/null || rc=92
+    done
+fi
+exit "$rc"
