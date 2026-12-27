@@ -36,28 +36,29 @@ The role uses these files:
 1. `capture.conf.j2` -- NGINX default server for unmatched probe requests.
 1. `captiveportal-nginx.conf.j2` -- splash locations installed in NGINX `conf.d` so the normal server serves them on the LAN address and canonical names.
 1. `capture-dnsmasq.j2` -- dnsmasq diversion rendered from the `checkurls` list to `/etc/iiab/captiveportal-dnsmasq` and activated as `/etc/dnsmasq.d/capture` by `iiab-gen-iptables`.
-1. `capture-wsgi.py` -- determines the client agent, stores short-lived client state in memory, and responds with redirects for each operating system.
-1. `captiveportal.ini.j2` -- configuration file for the `uwsgi-app@captiveportal.service` instance, which runs `capture-wsgi.py`.
-1. `uwsgi-app@captiveportal.service` and `uwsgi-app@captiveportal.socket` -- distribution-provided systemd units for the captive portal.
+1. `capture_wsgi.py` -- determines the client agent, stores short-lived client state in memory, and responds with redirects for each operating system.
+1. `captiveportal-gunicorn.service.j2` -- systemd unit that runs `capture_wsgi.py` with Gunicorn on `/run/captiveportal/gunicorn.sock`.
 
-### uWSGI Service and Socket
+### Gunicorn Service and Socket
 
-The `uwsgi-app@captiveportal.service` instance loads `/etc/uwsgi/apps-available/captiveportal.ini`. Its socket unit listens on `/run/uwsgi/captiveportal.socket`, and the generated captive portal NGINX configuration uses the native uWSGI protocol over that socket.
+The `captiveportal-gunicorn.service` unit runs Gunicorn as the dynamic user `www-captiveportal` in the web server group (`apache_user`, typically `www-data`). Its socket listens on `/run/captiveportal/gunicorn.sock`, which NGINX can reach through that group, and the generated captive portal NGINX configuration proxies to that socket over HTTP. Running under a separate user prevents the portal from reaching the Admin Console's root command socket.
 
-The service uses the distribution's uWSGI unit. IIAB does not override the unit's service user or hardening settings. The application writes logs to stderr, which systemd records in the journal. Inspect startup and application errors with:
+Gunicorn is installed in `/usr/local/gunicorn` instead of using the distro `python3-gunicorn` package. Debian trixie provides Gunicorn 23.0, which does not support the service's `--no-control-socket` option; Ubuntu 26.04+ provides 25.1 or later. The role therefore requires `gunicorn>=25.1` for consistent behavior on both distributions.
+
+The service uses Gunicorn with one worker and four threads, so client state remains shared in memory across requests. The application writes logs to stderr, which systemd records in the journal. Inspect startup and application errors with:
 
 ```bash
-sudo journalctl -u uwsgi-app@captiveportal.service
+sudo journalctl -u captiveportal-gunicorn.service
 ```
 
 The service stores client state in memory only. Entries expire after 15 minutes without a request, and restarting the service loses all state; there is no client-state database. The splash display timer (8 seconds) starts only when the shared splash page is served. The unconditional allow timer completes a client 12 seconds after its first request, so clients that never open the splash page still pass.
 
-When `capture-wsgi.py` runs directly for debugging, it listens on TCP port `9090` by default. Override the port with `--port` or `CAPTIVE_PORTAL_PORT`; the command-line flag takes precedence. The systemd service does not use TCP.
+When `capture_wsgi.py` runs directly for debugging, it listens on TCP port `9090` by default. Override the port with `--port` or `CAPTIVE_PORTAL_PORT`; the command-line flag takes precedence. The systemd service does not use TCP.
 
-Set `captiveportal_log_probes: True` to log each probe URL at INFO level. Each entry contains the probe host, path, and query string in the uWSGI journal:
+Set `captiveportal_log_probes: True` to log each probe URL at INFO level. Each entry contains the probe host, path, and query string in the Gunicorn journal:
 
 ```bash
-sudo journalctl -u uwsgi-app@captiveportal.service
+sudo journalctl -u captiveportal-gunicorn.service
 ```
 
 When the portal is active, the same setting also logs external LAN HTTP requests before redirection. These kernel firewall messages use the `WWW-ATTEMPT:` prefix:
@@ -94,7 +95,7 @@ The test sends requests through the local NGINX listener and uses a separate loo
 | `CAPTIVE_PORTAL_TEST_LAN_IP` | `LAN_IP` from `/etc/iiab/iiab.env` | Expected LAN address for splash redirects. |
 | `CAPTIVE_PORTAL_TEST_SPLASH_URL` | `http://<lan-ip>/captive_splash` | Expected splash URL. |
 
-Restart `uwsgi-app@captiveportal.service` before rerunning the test to exercise the pre-authentication splash flow again. Otherwise, a client that completed within the last 15 minutes remains authenticated.
+Restart `captiveportal-gunicorn.service` before rerunning the test to exercise the pre-authentication splash flow again. Otherwise, a client that completed within the last 15 minutes remains authenticated.
 
 After completion, each recognized connectivity probe receives the success answer its operating system expects instead of a redirect to the splash page:
 
@@ -107,23 +108,23 @@ After completion, each recognized connectivity probe receives the success answer
 
 This prevents repeated sign-in prompts and "Limited connection" or "No internet access" warnings while the connection is active. Completion expires after 15 minutes without a request; the next request starts a new portal session. An unknown hostname receives `204 No Content` after completion if its path looks like a probe, for example an unrecognized OEM fork or a client that resolves probes with its own DNS. Some Android versions also perform HTTPS validation, which requires a trusted certificate; IIAB does not intercept it. In offline mode, forwarded external HTTPS connections receive a TCP reset, and local IIAB HTTPS services remain reachable. The portal intercepts only HTTP traffic.
 
-If the portal backend is unavailable, its NGINX server answers probe requests with a `302` to the IIAB homepage, not a `502`. A stopped or wedged uWSGI instance therefore does not appear to clients as a lack of Internet access.
+If the portal backend is unavailable, its NGINX server answers probe requests with a `302` to the IIAB homepage, not a `502`. A stopped or wedged Gunicorn instance therefore does not appear to clients as a lack of Internet access.
 
 For direct runs, use `--log-probes` (or `--log-urls`) or set `CAPTIVE_PORTAL_LOG_PROBES=1`. The `--log-file` option writes these entries to a rotating file.
 
-The Admin Console is a separate socket-activated uWSGI instance, `uwsgi-app@admin-console.service`, on the Unix socket `/run/uwsgi/admin-console.socket`. Neither uWSGI instance uses TCP port `9090`.
+The Admin Console remains a separate socket-activated uWSGI instance, `uwsgi-app@admin-console.service`, on the Unix socket `/run/uwsgi/admin-console.socket`. The Captive Portal's Gunicorn service does not use TCP port `9090`.
 
 ## Extending and Debugging
 
-Run `capture-wsgi.py` interactively to expose Python errors. Stop the captive portal socket and service first:
+Run `capture_wsgi.py` interactively to expose Python errors. Stop the captive portal service first:
 
 ```bash
-sudo systemctl stop uwsgi-app@captiveportal.socket uwsgi-app@captiveportal.service
+sudo systemctl stop captiveportal-gunicorn.service
 ```
 
-Stopping this instance does not stop the Admin Console instance.
+Stopping this service does not stop the Admin Console service.
 
-Run `capture-wsgi.py -v --port 9090` in a terminal for debug-level logging. You can also set `CAPTIVE_PORTAL_PORT=9090`. To write a rotating file log during direct debugging, pass `--log-file /tmp/captiveportal.log` or set `CAPTIVE_PORTAL_LOG_FILE=/tmp/captiveportal.log`.
+Run `capture_wsgi.py -v --port 9090` in a terminal for debug-level logging. You can also set `CAPTIVE_PORTAL_PORT=9090`. To write a rotating file log during direct debugging, pass `--log-file /tmp/captiveportal.log` or set `CAPTIVE_PORTAL_LOG_FILE=/tmp/captiveportal.log`.
 
 To find probe URLs that the portal does not handle, install tcpdump with the distribution package manager and capture LAN DNS traffic:
 

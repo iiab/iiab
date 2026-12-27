@@ -26,6 +26,48 @@
 
 - block:
 
+    - name: Check whether the Gunicorn virtualenv already exists
+      stat:
+        path: /usr/local/gunicorn
+      register: gunicorn_virtualenv
+
+    - name: Check that the existing Gunicorn virtualenv can import its packages
+      command:
+        argv:
+          - /usr/local/gunicorn/bin/python3
+          - -c
+          - import pip, gunicorn
+      register: gunicorn_virtualenv_check
+      changed_when: false
+      failed_when: false
+      when: gunicorn_virtualenv.stat.isdir | default(false)
+
+    - name: Rebuild the Gunicorn virtualenv after a Python upgrade
+      command:
+        argv:
+          - python3
+          - -m
+          - venv
+          - --clear
+          - --system-site-packages
+          - /usr/local/gunicorn
+      register: gunicorn_virtualenv_rebuild
+      when:
+        - gunicorn_virtualenv.stat.isdir | default(false)
+        - gunicorn_virtualenv_check.rc != 0
+
+    - name: Install Gunicorn with access to system site-packages
+      ansible.builtin.pip:
+        # Debian trixie ships 23.0, which predates --no-control-socket.
+        # Keep the virtualenv on the compatible minimum used by Ubuntu 26.04+.
+        name: "gunicorn>=25.1"
+        virtualenv: /usr/local/gunicorn
+        virtualenv_command: python3 -m venv
+        virtualenv_site_packages: true
+        extra_args: "--no-cache-dir --prefer-binary"
+        state: present
+      register: gunicorn_install
+
     - name: Install Captive Portal if 'captiveportal_installed' not defined, e.g. in {{ iiab_state_file }}    # /etc/iiab/iiab_state.yml
       include_tasks: install.yml
       when: captiveportal_installed is undefined
