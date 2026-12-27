@@ -353,7 +353,7 @@ COLLECTIONS_PATH=/usr/share/ansible/collections
 # GitHub repository at its latest release, as the fork's checks do. Only called
 # after every Galaxy attempt has failed, so GitHub is never touched needlessly.
 install_collections_from_github() {
-    local collections collection namespace repo url tag target
+    local collections collection namespace repo url tag target tmp_target
     if ! collections=$(awk '
         /^[[:space:]]*#/ { next }
         /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
@@ -381,6 +381,11 @@ install_collections_from_github() {
         [ -n "$collection" ] || continue
         namespace=${collection%%.*}
         repo=${collection#*.}
+        target="$COLLECTIONS_PATH/ansible_collections/$namespace/$repo"
+        if [ -d "$target" ]; then
+            echo "$collection already installed; skipping"
+            continue
+        fi
         url="https://github.com/ansible-collections/$collection"
         tag=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$url" \
                   | sed 's|.*refs/tags/||' \
@@ -390,11 +395,17 @@ install_collections_from_github() {
             echo "ERROR: No release tag found for $collection ($url)" >&2
             return 1
         fi
-        target="$COLLECTIONS_PATH/ansible_collections/$namespace/$repo"
-        rm -rf "$target"
         mkdir -p "$(dirname "$target")"
-        if ! GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone -q --depth=1 --branch "$tag" "$url" "$target"; then
+        tmp_target="${target}.tmp.$$"
+        rm -rf "$tmp_target"
+        if ! GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone -q --depth=1 --branch "$tag" "$url" "$tmp_target"; then
+            rm -rf "$tmp_target"
             echo "ERROR: Could not clone $collection $tag from $url" >&2
+            return 1
+        fi
+        if ! mv "$tmp_target" "$target"; then
+            rm -rf "$tmp_target"
+            echo "ERROR: Could not move $collection $tag into $target" >&2
             return 1
         fi
         echo "$collection $tag"
