@@ -353,7 +353,30 @@ COLLECTIONS_PATH=/usr/share/ansible/collections
 # GitHub repository at its latest release, as the fork's checks do. Only called
 # after every Galaxy attempt has failed, so GitHub is never touched needlessly.
 install_collections_from_github() {
-    local collection namespace repo url tag target
+    local collections collection namespace repo url tag target
+    if ! collections=$(awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+            sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "")
+            sub(/[[:space:]]*#.*/, "")
+            sub(/[[:space:]]+$/, "")
+            if (length($0)) print
+            next
+        }
+        /^[[:space:]]*-[[:space:]]+[^[:space:]#]/ {
+            sub(/^[[:space:]]*-[[:space:]]+/, "")
+            sub(/[[:space:]]*#.*/, "")
+            sub(/[[:space:]]+$/, "")
+            if ($0 ~ /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/) print
+        }
+    ' "$COLLECTIONS_FILE"); then
+        echo "ERROR: Could not read $COLLECTIONS_FILE" >&2
+        return 1
+    fi
+    if [ -z "$collections" ]; then
+        echo "ERROR: No collections found in $COLLECTIONS_FILE" >&2
+        return 1
+    fi
     while read -r collection; do
         [ -n "$collection" ] || continue
         namespace=${collection%%.*}
@@ -375,11 +398,7 @@ install_collections_from_github() {
             return 1
         fi
         echo "$collection $tag"
-    done < <(awk '/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
-        sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "")
-        sub(/[[:space:]]*#.*/, "")
-        print
-    }' "$COLLECTIONS_FILE")
+    done <<< "$collections"
 }
 
 # 2026-11-12: Ansible Galaxy (galaxy.ansible.com) served HTTP 502 Bad Gateway
