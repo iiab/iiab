@@ -80,6 +80,49 @@
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
+
+        # The role installs lb (library) and yt-dlp into the venv.  An existing
+        # box gets the latest library here, with or without -f, and drops what
+        # earlier installs left behind.
+        sync_calibreweb_lb() {
+            echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c $calibreweb_src/requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
+            "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
+                || echo "library could not be upgraded"
+            # Age the timestamp so yt-dlp-updater runs on the next download.
+            # The service cannot create it in scripts/ under ProtectSystem=strict,
+            # so keep it present and owned by the service's user (the venv owner).
+            local stamp="$calibreweb_src/scripts/stamp-yt-dlp-update.timer"
+            if [[ ! -e $stamp ]]; then
+                install -m 0644 /dev/null "$stamp"
+            fi
+            chown --reference="$calibreweb_venv" "$stamp"
+            chmod 0644 "$stamp"
+            touch -d @0 "$stamp"
+            # Link lb and yt-dlp for the command line (an lb or yt-dlp the
+            # admin put there is kept), then remove pipx's copies.
+            for b in lb yt-dlp; do
+                if [[ -L /usr/local/bin/$b || ! -e /usr/local/bin/$b ]]; then
+                    ln -sf "$calibreweb_venv/bin/$b" /usr/local/bin/$b
+                fi
+            done
+            if command -v pipx > /dev/null; then
+                for p in library xklb; do
+                    if pipx list --short 2> /dev/null | grep -q "^$p "; then
+                        echo -e "\e[4mNow running: pipx uninstall $p\e[0m\n"
+                        pipx uninstall $p || echo "pipx uninstall $p failed"
+                    fi
+                done
+            fi
+            echo -e "\e[4mNow running: $calibreweb_venv/bin/yt-dlp --version    # the next download updates it\e[0m\n"
+            "$calibreweb_venv/bin/yt-dlp" --version || true
+        }
+
+        calibreweb_lb_synced=
+        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+            sync_calibreweb_lb
+            calibreweb_lb_synced=1
+        fi
+
         if [[ $1 == "-f" || $1 == "--fast" ]]; then
             # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
             # "nightly" release: https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
@@ -128,34 +171,14 @@
             ./runrole --reinstall calibre-web
         fi
 
-        # The role installs lb (library) and yt-dlp into the venv.  An existing
-        # box gets the latest library here, with or without -f, and drops what
-        # earlier installs left behind.
-        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
-            echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c $calibreweb_src/requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
-            "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
-                || echo "library could not be upgraded"
-            # Without its timestamp, yt-dlp-updater runs on the next download.
-            rm -f "$calibreweb_src/scripts/stamp-yt-dlp-update.timer"
-            # Link lb and yt-dlp for the command line (an lb or yt-dlp the
-            # admin put there is kept), then remove pipx's copies.
-            for b in lb yt-dlp; do
-                if [[ -L /usr/local/bin/$b || ! -e /usr/local/bin/$b ]]; then
-                    ln -sf "$calibreweb_venv/bin/$b" /usr/local/bin/$b
-                fi
-            done
-            if command -v pipx > /dev/null; then
-                for p in library xklb; do
-                    if pipx list --short 2> /dev/null | grep -q "^$p "; then
-                        echo -e "\e[4mNow running: pipx uninstall $p\e[0m\n"
-                        pipx uninstall $p || echo "pipx uninstall $p failed"
-                    fi
-                done
+        # If the branch above just created the venv (role reinstall/migration),
+        # finish the lb setup that the first check skipped.
+        if [[ -z $calibreweb_lb_synced ]]; then
+            if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+                sync_calibreweb_lb
+            elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
+                echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
             fi
-            echo -e "\e[4mNow running: $calibreweb_venv/bin/yt-dlp --version    # the next download updates it\e[0m\n"
-            "$calibreweb_venv/bin/yt-dlp" --version || true
-        elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
-            echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
         fi
         # Once cps/constants.py sets LB_WRAPPER, Calibre-Web runs the
         # scripts/lb-wrapper of its checkout.  The old copy is set aside, not
