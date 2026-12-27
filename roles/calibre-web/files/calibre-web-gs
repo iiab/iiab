@@ -4,18 +4,21 @@
 # That profile allows /tmp, but not Calibre-Web's temporary folder
 # /library/downloads/calibre-web, where ImageMagick keeps the uploaded PDF and
 # asks Ghostscript to write the page.  Instead of adding that folder to the
-# system-wide profile, run Ghostscript in a private mount namespace and bind
-# only the files it was given (read-only) and its output folder under /tmp,
-# which the stock profile already allows.  Other files in the temporary folder
-# stay hidden from Ghostscript, and the rest of the system keeps using the
-# unmodified AppArmor profile.
+# system-wide profile, run Ghostscript in a bubblewrap sandbox with only the
+# files it was given (read-only) and its output folder under /tmp, which the
+# stock profile already allows.  Other files in the temporary folder stay
+# hidden from Ghostscript, and the rest of the system keeps using the
+# unmodified AppArmor profile.  Works with either a root or unprivileged
+# Calibre-Web service user.
 set -uo pipefail
 
 root=/library/downloads/calibre-web
 root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
-if ! command -v unshare >/dev/null 2>&1 || ! command -v mount >/dev/null 2>&1; then
+if ! command -v bwrap >/dev/null 2>&1 ||
+   ! bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc --bind /tmp /tmp -- true >/dev/null 2>&1; then
     exec /usr/bin/gs "$@"
 fi
+
 euid=$(id -u)
 tmp=$(mktemp -d /tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
 scratch=""
@@ -23,14 +26,11 @@ outstage=""
 cleanup() {
     [ -n "$outstage" ] && rm -rf -- "$outstage"
     [ -n "$scratch" ] && rm -rf -- "$scratch"
-    [ -n "$tmp" ] && rm -rf -- "$tmp"
+    rm -rf -- "$tmp"
 }
 trap cleanup EXIT
-
-mkdir -p "$tmp/tmp" "$tmp/out" || exit 1
-chmod 700 "$tmp" "$tmp/tmp" "$tmp/out"
-: > "$tmp/args" || exit 1
-: > "$tmp/mounts" || exit 1
+mkdir -p "$tmp/out" || exit 1
+chmod 700 "$tmp" "$tmp/out"
 
 in_root() {
     case "$1" in
@@ -61,6 +61,8 @@ for ((i=0; i<${#args[@]}; i++)); do
     esac
 done
 
+binds=()
+newargs=()
 if [ "$rewrite_out" = 1 ]; then
     outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
     chmod 700 "$outstage"
@@ -74,9 +76,9 @@ if [ "$rewrite_out" = 1 ]; then
         mkdir -p "$outstage" || exit 1
         chmod 700 "$scratch" "$outstage"
     fi
-    printf '%s\0%s\0%s\0' "$outstage" "$tmp/out" "rw" >> "$tmp/mounts" || exit 1
+    binds+=(--bind "$outstage" "$tmp/out")
     base=${orig_outarg##*/}
-    printf '%s\0' "-sOutputFile=$tmp/out/$base" >> "$tmp/args" || exit 1
+    newargs+=("-sOutputFile=$tmp/out/$base")
 fi
 
 n=0
@@ -89,17 +91,13 @@ for ((i=0; i<${#args[@]}; i++)); do
                     "$root"/*|"$root_real"/*) continue ;;
                 esac
             fi
-            printf '%s\0' "$a" >> "$tmp/args" || exit 1
+            newargs+=("$a")
             ;;
         -f*)
             p=${a#-f}
             candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
             if [ -n "$candidate" ] && [ -f "$candidate" ] && in_root "$candidate"; then
                 src=$candidate
-            else
-                src=""
-            fi
-            if [ -n "$src" ]; then
                 if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
                     [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
                     chmod 700 "$scratch"
@@ -107,45 +105,31 @@ for ((i=0; i<${#args[@]}; i++)); do
                     src="$scratch/in$n"
                     chmod 600 "$src" 2>/dev/null || true
                 fi
-                dest="$tmp/in$n"
-                : > "$dest" || exit 1
-                chmod 600 "$dest"
-                printf '%s\0%s\0%s\0' "$src" "$dest" "ro" >> "$tmp/mounts" || exit 1
-                printf '%s\0' "-f$dest" >> "$tmp/args" || exit 1
+                : > "$tmp/in$n" || exit 1
+                chmod 600 "$tmp/in$n"
+                binds+=(--ro-bind "$src" "$tmp/in$n")
+                newargs+=("-f$tmp/in$n")
                 n=$((n+1))
             else
-                printf '%s\0' "$a" >> "$tmp/args" || exit 1
+                newargs+=("$a")
             fi
             ;;
-        *) printf '%s\0' "$a" >> "$tmp/args" || exit 1 ;;
+        *) newargs+=("$a") ;;
     esac
 done
 
-unshare --mount --propagation private -- bash -c '
-    tmp=$1
-    mapfile -d "" mounts < "$tmp/mounts"
-    for ((i=0; i<${#mounts[@]}; i+=3)); do
-        src=${mounts[i]}; dest=${mounts[i+1]}; mode=${mounts[i+2]}
-        mount --bind "$src" "$dest" 2>/dev/null || exit 90
-        if [ "$mode" = ro ]; then
-            mount -o remount,bind,ro "$dest" 2>/dev/null || exit 91
-        fi
-    done
-    : > "$tmp/ready" || exit 92
-    mapfile -d "" args < "$tmp/args"
-    export TMPDIR="$tmp/tmp"
-    exec /usr/bin/gs "${args[@]}"
-' _ "$tmp"
-rc=$?
+# Hide the rest of Calibre-Web's data from Ghostscript after the needed files
+# above have been mounted.  --unshare-all also removes its network access.
+hides=()
+for d in /library /home /root /srv /media /mnt /opt /var/tmp /var/log /var/lib/calibre-web; do
+    [ -d "$d" ] && [ ! -L "$d" ] && hides+=(--tmpfs "$d")
+done
 
-if [ ! -e "$tmp/ready" ]; then
-    # unshare or mount is unavailable (e.g. proot): keep the old behavior.
-    rm -rf -- "$tmp"
-    [ -n "$outstage" ] && rm -rf -- "$outstage"
-    [ -n "$scratch" ] && rm -rf -- "$scratch"
-    tmp=""; outstage=""; scratch=""
-    exec /usr/bin/gs "$@"
-fi
+bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --proc /proc --bind /tmp /tmp \
+    --setenv TMPDIR /tmp \
+    "${binds[@]}" "${hides[@]}" \
+    -- /usr/bin/gs "${newargs[@]}"
+rc=$?
 
 if [ "$rc" = 0 ] && [ "$rewrite_out" = 1 ]; then
     shopt -s dotglob nullglob
