@@ -82,6 +82,27 @@ if [ "$rewrite_out" = 1 ]; then
 fi
 
 n=0
+stage_input() {
+    local p=$1 candidate src
+    candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
+    if [ -z "$candidate" ] || [ ! -f "$candidate" ] || ! in_root "$candidate"; then
+        return 1
+    fi
+    src=$candidate
+    if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
+        [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+        chmod 700 "$scratch"
+        cp -- "$src" "$scratch/in$n" || exit 1
+        src="$scratch/in$n"
+        chmod 600 "$src" 2>/dev/null || true
+    fi
+    : > "$tmp/in$n" || exit 1
+    chmod 600 "$tmp/in$n"
+    binds+=(--ro-bind "$src" "$tmp/in$n")
+    newargs+=("-f$tmp/in$n")
+    n=$((n+1))
+    return 0
+}
 for ((i=0; i<${#args[@]}; i++)); do
     a=${args[i]}
     case "$a" in
@@ -93,28 +114,37 @@ for ((i=0; i<${#args[@]}; i++)); do
             fi
             newargs+=("$a")
             ;;
-        -f*)
-            p=${a#-f}
-            candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
-            if [ -n "$candidate" ] && [ -f "$candidate" ] && in_root "$candidate"; then
-                src=$candidate
-                if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
-                    [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
-                    chmod 700 "$scratch"
-                    cp -- "$src" "$scratch/in$n" || exit 1
-                    src="$scratch/in$n"
-                    chmod 600 "$src" 2>/dev/null || true
+        -f)
+            if [ $((i+1)) -lt ${#args[@]} ]; then
+                next=${args[i+1]}
+                if [ "$next" != "-" ] && stage_input "$next"; then
+                    i=$((i+1))
+                else
+                    newargs+=("$a" "$next")
+                    i=$((i+1))
                 fi
-                : > "$tmp/in$n" || exit 1
-                chmod 600 "$tmp/in$n"
-                binds+=(--ro-bind "$src" "$tmp/in$n")
-                newargs+=("-f$tmp/in$n")
-                n=$((n+1))
             else
                 newargs+=("$a")
             fi
             ;;
-        *) newargs+=("$a") ;;
+        -f*)
+            p=${a#-f}
+            if [ -n "$p" ] && [ "$p" != "-" ] && stage_input "$p"; then
+                :
+            else
+                newargs+=("$a")
+            fi
+            ;;
+        -*)
+            newargs+=("$a")
+            ;;
+        *)
+            if [ -n "$a" ] && stage_input "$a"; then
+                :
+            else
+                newargs+=("$a")
+            fi
+            ;;
     esac
 done
 
