@@ -25,24 +25,52 @@
   changed_when: "'already stopped' not in pdsm_stop.stdout"
   when: is_proot
 
-- name: Ensure group {{ calibreweb_group }} exists, if calibreweb_user is not root
+- name: Ensure group {{ calibreweb_group }} exists
   group:
     name: "{{ calibreweb_group }}"
     system: yes
+  when: calibreweb_group != 'root'
+
+# An account the admin selected (e.g. iiab-admin) is used as it is: leave its
+# shell, home folder and main group alone.
+- name: Look up account {{ calibreweb_user }}
+  command: getent passwd {{ calibreweb_user }}
+  register: calibreweb_account
+  changed_when: false
+  failed_when: false
   when: calibreweb_user != 'root'
 
-- name: Create Calibre-Web system user {{ calibreweb_user }} (no login), if it is not root
+- name: Create Calibre-Web system user {{ calibreweb_user }} (no login), if it is not root and does not exist
   user:
     name: "{{ calibreweb_user }}"
     comment: Calibre-Web daemon account
     group: "{{ calibreweb_group }}"
-    groups: "{{ apache_user }}"
-    append: yes
     home: "{{ calibreweb_state_dir }}"
     shell: /usr/sbin/nologin
     system: yes
     create_home: no
+  when:
+    - calibreweb_user != 'root'
+    - calibreweb_account.rc | default(1) != 0
+
+- name: Find uid of {{ calibreweb_user }}
+  command: id -u "{{ calibreweb_user }}"
+  register: calibreweb_uid
+  changed_when: false
+
+# Drop www-data from the account this role creates, in case an earlier version
+# added it: PHP-FPM's socket is reachable by that group.
+- name: Check supplementary groups of {{ calibreweb_user }}
+  command: id -nG "{{ calibreweb_user }}"
+  register: calibreweb_groups
+  changed_when: false
   when: calibreweb_user != 'root'
+
+- name: Remove {{ apache_user }} from Calibre-Web's own account {{ calibreweb_user }}
+  command: gpasswd -d "{{ calibreweb_user }}" "{{ apache_user }}"
+  when:
+    - calibreweb_user == 'calibreweb'
+    - apache_user in (calibreweb_groups.stdout | default('')).split()
 
 # Official upstream instructions:
 # apt install python3-pip python3-venv
@@ -81,40 +109,18 @@
     state: present
   when: imagemagick6_policy_xml.stat.exists
 
-- name: "Create 2 Calibre-Web folders to store data and config files: {{ calibreweb_home }}, {{ calibreweb_config }} (each set to {{ calibreweb_user }}:{{ apache_user }}, default to 0755)"
+# Ownership and modes are set together later, so FAT/exFAT folders (whose
+# ownership cannot be changed) are handled as well as symlinked folders.
+- name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, /library/downloads/calibre-web, {{ calibreweb_state_dir }}, {{ calibreweb_log_dir }}"
   file:
     state: directory
     path: "{{ item }}"
-    owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"        # www-data on debuntu
-  with_items:
+  loop:
     - "{{ calibreweb_home }}"         # /library/calibre-web
     - "{{ calibreweb_config }}"       # /library/calibre-web/config
-
-- name: Create Calibre-Web folders /library/downloads/calibre-web, {{ calibreweb_state_dir }} and {{ calibreweb_log_dir }} ({{ calibreweb_user }}:{{ apache_user }}, 0750)
-  file:
-    state: directory
-    path: "{{ item }}"
-    owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"
-    mode: "0750"
-  with_items:
     - /library/downloads/calibre-web
     - "{{ calibreweb_state_dir }}"
     - "{{ calibreweb_log_dir }}"
-
-- name: Give {{ calibreweb_user }} ownership of existing files in {{ calibreweb_home }} and /library/downloads/calibre-web
-  file:
-    path: "{{ item }}"
-    state: directory
-    owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"
-    recurse: yes
-    follow: false
-  with_items:
-    - "{{ calibreweb_home }}"
-    - /library/downloads/calibre-web
-  when: calibreweb_user != 'root'
 
 # FYI since May 2021, Calibre-Web (major releases) can be installed with pip:
 # https://pypi.org/project/calibreweb/
@@ -172,6 +178,26 @@
     chdir: "{{ calibreweb_src_path }}"
   when: calibreweb_src.stat.exists
 
+# pip runs as the service user, so a compromised Calibre-Web cannot plant code
+# in the venv that root later runs.  The service user needs to own the venv first.
+- name: Ensure {{ calibreweb_user }} owns virtual environment folder {{ calibreweb_venv_path }}
+  file:
+    path: "{{ calibreweb_venv_path }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    recurse: yes
+    follow: false
+
+# Ansible runs the pip module as the service user, whose HOME this is.
+- name: Ensure {{ calibreweb_user }} owns state folder {{ calibreweb_state_dir }}
+  file:
+    path: "{{ calibreweb_state_dir }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0750"
+
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     requirements: "{{ calibreweb_src_path }}/requirements.txt"
@@ -180,9 +206,11 @@
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
     extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+  become: "{{ not is_proot and calibreweb_user != 'root' }}"
+  become_user: "{{ calibreweb_user }}"
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
-# https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
+# https://www.raspberrypi.com/documentation/computers/os.html#using-python-on-a-raspberry-pi
 # https://www.raspberrypi.com/documentation/computers/os.html#install-python-packages-using-apt
 # https://www.raspberrypi.com/documentation/computers/os.html#install-python-libraries-using-pip
 
@@ -232,6 +260,8 @@
   register: calibreweb_deno
   ignore_errors: True
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout in ['amd64', 'arm64']
+  become: "{{ not is_proot and calibreweb_user != 'root' }}"
+  become_user: "{{ calibreweb_user }}"
 
 - name: Check /usr/local/bin/deno (a deno the admin put there is kept)
   stat:
@@ -253,44 +283,33 @@
     msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout not in ['amd64', 'arm64']
 
-- name: Give {{ calibreweb_user }} ownership of the virtual environment {{ calibreweb_venv_path }} (yt-dlp-updater installs into it)
-  file:
-    path: "{{ calibreweb_venv_path }}"
-    state: directory
-    owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"
-    recurse: yes
-    follow: false
-  when: calibreweb_user != 'root'
-
-- name: Ensure Calibre-Web log files exist and are owned by {{ calibreweb_user }}:{{ apache_user }}
+- name: Ensure Calibre-Web log files exist and are owned by {{ calibreweb_user }}:{{ calibreweb_group }}
   file:
     path: "{{ item }}"
     state: touch
+    follow: false
     modification_time: preserve
     access_time: preserve
     owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"
+    group: "{{ calibreweb_group }}"
     mode: "0640"
   with_items:
     - "{{ calibreweb_log }}"
     - "{{ calibreweb_xklb_log }}"
 
+# On a fresh install the timestamp is old, so the first download checks for a
+# newer yt-dlp immediately instead of waiting 36 hours.
 - name: Ensure yt-dlp update timestamp file is owned by {{ calibreweb_user }}
   file:
     path: "{{ calibreweb_src_path }}/scripts/stamp-yt-dlp-update.timer"
     state: touch
-    modification_time: preserve
+    follow: false
+    modification_time: "197001020000.00"
     access_time: preserve
     owner: "{{ calibreweb_user }}"
-    group: "{{ apache_user }}"
+    group: "{{ calibreweb_group }}"
     mode: "0644"
   when: calibreweb_lb_wrapper.stat.exists
-
-- name: Install /etc/systemd/system/calibre-web.service from template
-  template:
-    src: calibre-web.service.j2
-    dest: /etc/systemd/system/calibre-web.service
 
 # proot installs are started by pdsm, not systemd.  Keep its wrapper in sync
 # when an existing install moves to the .venv layout.
@@ -316,8 +335,6 @@
   copy:
     src: "{{ item }}"
     dest: "{{ calibreweb_home }}"     # /library/calibre-web
-    owner: "{{ calibreweb_user }}"    # root
-    group: "{{ apache_user }}"        # www-data on debuntu
     backup: yes
   with_items:
     - roles/calibre-web/files/metadata.db
@@ -333,8 +350,6 @@
   copy:
     src: roles/calibre-web/files/app.db
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-    owner: "{{ calibreweb_user }}"     # root
-    group: "{{ apache_user }}"         # www-data on debuntu
     backup: yes
   when: not appdb.stat.exists
 
@@ -364,6 +379,151 @@
   register: calibreweb_logfile_migrated
   changed_when: "'updated' in calibreweb_logfile_migrated.stdout"
   when: appdb.stat.exists
+
+# CALIBRE_DBPATH moves gdrive.db, settings.yaml, the Google credentials and
+# Gmail's gmail.json into calibreweb_config.  Move files an existing install
+# left in the checkout, without overwriting newer files in calibreweb_config.
+- name: Move existing Google Drive and Gmail files from {{ calibreweb_src_path }} to {{ calibreweb_config }}
+  environment:
+    calibreweb_old_dir: "{{ calibreweb_src_path }}"
+    calibreweb_new_dir: "{{ calibreweb_config }}"
+  shell: |
+    set -eu
+    for name in gdrive.db gdrive_credentials settings.yaml client_secrets.json gmail.json; do
+        if [ -e "$calibreweb_old_dir/$name" ] && [ ! -e "$calibreweb_new_dir/$name" ]; then
+            mv -- "$calibreweb_old_dir/$name" "$calibreweb_new_dir/$name"
+            echo "$name"
+        fi
+    done
+  args:
+    executable: /bin/bash
+  register: calibreweb_extra_files_moved
+  changed_when: calibreweb_extra_files_moved.stdout | length > 0
+
+# An admin can point Calibre-Web at a library folder other than calibreweb_home.
+# Give the service access to that folder too (and to its split books folder).
+- name: Read library folders from {{ calibreweb_config }}/{{ calibreweb_settings_database }}
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, sqlite3, sys
+        db = sqlite3.connect(sys.argv[1])
+        columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
+        fields = ["config_calibre_dir"]
+        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+            fields.append("CASE WHEN config_calibre_split THEN config_calibre_split_dir END")
+        row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
+        for path in row:
+            if path:
+                print(os.path.realpath(path))
+      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+  register: calibreweb_db_folders
+  changed_when: false
+
+- name: Set Calibre-Web library folders
+  set_fact:
+    calibreweb_library_folders: "{{ ([calibreweb_home | realpath] + calibreweb_db_folders.stdout_lines) | unique | list }}"
+
+- name: Check which Calibre-Web library folders exist
+  stat:
+    path: "{{ item }}"
+  loop: "{{ calibreweb_library_folders }}"
+  register: calibreweb_library_stats
+
+- name: Set existing Calibre-Web library folders
+  set_fact:
+    calibreweb_existing_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+
+- name: Set Calibre-Web folder ownership paths
+  set_fact:
+    calibreweb_ownership_paths: "{{ (([calibreweb_home | realpath, calibreweb_config | realpath, calibreweb_state_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + calibreweb_existing_library_folders) | unique | list) }}"
+
+# chown and chmod fail on vfat/exFAT.  Skip them there if the service user can
+# already write to the folder; otherwise stop with a clear mount-option hint.
+- name: Check filesystem type of Calibre-Web folders
+  environment:
+    calibreweb_path: "{{ item }}"
+  shell: |
+    real=$(realpath -e -- "$calibreweb_path")
+    fs=$(stat -f -c %T -- "$real")
+    case "$fs" in
+      vfat|msdos|exfat|ntfs|ntfs3|fuseblk|fuse*) echo "skip $real" ;;
+      *) echo "chown $real" ;;
+    esac
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_ownership_paths }}"
+  register: calibreweb_ownership_probe
+  changed_when: false
+
+- name: Check that {{ calibreweb_user }} can write to FAT/exFAT Calibre-Web folders
+  environment:
+    calibreweb_dir: "{{ item }}"
+    calibreweb_check_user: "{{ calibreweb_user }}"
+  shell: |
+    set -eu
+    if ! runuser -u "$calibreweb_check_user" -- test -w "$calibreweb_dir"; then
+        echo "$calibreweb_dir is not writable by $calibreweb_check_user"
+        exit 1
+    fi
+    for file in "$calibreweb_dir/metadata.db" "$calibreweb_dir/{{ calibreweb_settings_database }}" "$calibreweb_dir/config/{{ calibreweb_settings_database }}"; do
+        if [ -e "$file" ] && ! runuser -u "$calibreweb_check_user" -- test -w "$file"; then
+            echo "$file is not writable by $calibreweb_check_user"
+            exit 1
+        fi
+    done
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^skip ') | map('regex_replace', '^skip ', '') | list }}"
+  register: calibreweb_fat_write_check
+  changed_when: false
+  failed_when: false
+  when: calibreweb_user != 'root'
+
+- name: Stop if {{ calibreweb_user }} cannot write to a FAT/exFAT Calibre-Web folder
+  fail:
+    msg: >-
+      {{ item.stdout | trim }}. Mount the filesystem so {{ calibreweb_user }}
+      (uid={{ calibreweb_uid.stdout }}) can write there, for example with
+      uid={{ calibreweb_uid.stdout }} in its mount options.
+  loop: "{{ calibreweb_fat_write_check.results | default([]) }}"
+  when: item.rc | default(0) != 0
+
+- name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    recurse: yes
+    follow: false
+  loop: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list }}"
+
+- name: Restrict permissions of Calibre-Web downloads, state and log folders
+  file:
+    path: "{{ item | realpath }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0750"
+  loop:
+    - /library/downloads/calibre-web
+    - "{{ calibreweb_state_dir }}"
+    - "{{ calibreweb_log_dir }}"
+  when: (item | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+
+# ProtectHome=yes hides /home and /root, so turn it off if the admin put the
+# library there.
+- name: Decide whether Calibre-Web needs access to /home or /root
+  set_fact:
+    calibreweb_protect_home: "{{ 'no' if (calibreweb_library_folders | select('match', '^/(home|root)(/|$)') | list | length) > 0 else 'yes' }}"
+
+- name: Install /etc/systemd/system/calibre-web.service from template
+  template:
+    src: calibre-web.service.j2
+    dest: /etc/systemd/system/calibre-web.service
 
 # Keep the proot (pdsm) wrapper's settings DB path in sync with calibreweb_config
 - name: Point the pdsm Calibre-Web wrapper at {{ calibreweb_config }}/{{ calibreweb_settings_database }} (proot)

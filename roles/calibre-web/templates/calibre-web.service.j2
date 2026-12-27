@@ -5,18 +5,28 @@ After=network.target
 [Service]
 Type=simple
 User={{ calibreweb_user }}
-Group={{ apache_user }}
-UMask=0027
+Group={{ calibreweb_group }}
+UMask=0022
 StateDirectory=calibre-web
 StateDirectoryMode=0750
 LogsDirectory=calibre-web
 LogsDirectoryMode=0750
+CacheDirectory=calibre-web
+CacheDirectoryMode=0750
 RuntimeDirectory=calibre-web
 RuntimeDirectoryMode=0750
 WorkingDirectory={{ calibreweb_state_dir }}
 Environment=TMPDIR=/library/downloads/calibre-web
 Environment=HOME={{ calibreweb_state_dir }}
-ExecStartPre=-/usr/bin/mkdir -p /library/downloads/calibre-web
+Environment=CALIBRE_DBPATH={{ calibreweb_config }}
+Environment=XKLB_LOG_FILE={{ calibreweb_xklb_log }}
+# Recreate the downloads folder if it was deleted (ReadWritePaths needs it to
+# exist).  Ignore chown/chmod failures on FAT/exFAT, where they are not allowed.
+ExecStartPre=+/usr/bin/mkdir -p /library/downloads/calibre-web
+ExecStartPre=-+/usr/bin/chown {{ calibreweb_user }}:{{ calibreweb_group }} /library/downloads/calibre-web
+ExecStartPre=-+/usr/bin/chmod 0750 /library/downloads/calibre-web
+# A manual yt-dlp update run as root can leave its timestamp owned by root.
+ExecStartPre=-+/usr/bin/chown -h {{ calibreweb_user }}:{{ calibreweb_group }} {{ calibreweb_src_path }}/scripts/stamp-yt-dlp-update.timer
 ExecStart={{ calibreweb_venv_path }}/bin/python3 {{ calibreweb_exec_path }} -p {{ calibreweb_config }}/{{ calibreweb_settings_database }}
 Restart=on-failure
 RestartSec=5
@@ -24,23 +34,24 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 PrivateDevices=yes
 ProtectSystem=strict
-ProtectHome=yes
+ProtectHome={{ calibreweb_protect_home }}
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 RestrictRealtime=yes
 RestrictSUIDSGID=yes
 LockPersonality=yes
 SystemCallArchitectures=native
 CapabilityBoundingSet=
-ReadWritePaths={{ calibreweb_home }}
-ReadWritePaths=/library/downloads/calibre-web
+{% for folder in calibreweb_library_folders %}
+ReadWritePaths={{ folder if loop.first else '-' ~ folder }}
+{% endfor %}
+ReadWritePaths=/library/downloads
 ReadWritePaths={{ calibreweb_log_dir }}
-ReadWritePaths={{ calibreweb_xklb_log }}
-ReadWritePaths={{ calibreweb_venv_path }}
+ReadWritePaths={{ calibreweb_venv_path | realpath }}
 ReadWritePaths=-{{ calibreweb_src_path }}/scripts/stamp-yt-dlp-update.timer
 
 [Install]
