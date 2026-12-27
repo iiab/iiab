@@ -349,9 +349,11 @@ echo -e "\n\nIIAB requires these ~4 Ansible Collections: (we upgrade them here i
 COLLECTIONS_FILE=/opt/iiab/iiab/collections.yml
 COLLECTIONS_PATH=/usr/share/ansible/collections
 
-# Last-resort fallback for Galaxy outages: fetch each collection from its own
-# GitHub repository at its latest release, as the fork's checks do. Only called
-# after every Galaxy attempt has failed, so GitHub is never touched needlessly.
+# 2026-12-27: Last-resort fallback for Galaxy outages (PRs #4639, #4640): fetch
+# each collection from its own GitHub repository at its latest release, based on
+# deldesir/iiab#564. Dependencies and 'version:' pins are NOT handled. Only
+# called after every Galaxy attempt has failed, so GitHub is never touched
+# needlessly.
 install_collections_from_github() {
     local collections collection namespace repo url tag target tmp_target
     if ! collections=$(awk '
@@ -382,10 +384,6 @@ install_collections_from_github() {
         namespace=${collection%%.*}
         repo=${collection#*.}
         target="$COLLECTIONS_PATH/ansible_collections/$namespace/$repo"
-        if [ -d "$target" ]; then
-            echo "$collection already installed; skipping"
-            continue
-        fi
         url="https://github.com/ansible-collections/$collection"
         tag=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$url" \
                   | sed 's|.*refs/tags/||' \
@@ -403,7 +401,7 @@ install_collections_from_github() {
             echo "ERROR: Could not clone $collection $tag from $url" >&2
             return 1
         fi
-        if ! mv "$tmp_target" "$target"; then
+        if ! { rm -rf "$target" && mv "$tmp_target" "$target"; }; then
             rm -rf "$tmp_target"
             echo "ERROR: Could not move $collection $tag into $target" >&2
             return 1
@@ -437,8 +435,13 @@ for attempt in $(seq 1 $GALAXY_RETRIES); do
 done
 
 if [ "$collections_installed" != true ]; then
+    if ! ansible-galaxy --version > /dev/null; then
+        echo -e "\nERROR: 'ansible-galaxy' itself is not working, giving up." >&2
+        exit 1
+    fi
     echo -e "\nWARNING: 'ansible-galaxy collection install' failed $GALAXY_RETRIES times. Falling back to GitHub releases...\n" >&2
-    if ! install_collections_from_github; then
+    # Retry once, so a brief network problem doesn't stop an install or update
+    if ! install_collections_from_github && ! { sleep 10; install_collections_from_github; }; then
         echo -e "\nERROR: Could not install the Ansible Collections from Galaxy or GitHub, giving up." >&2
         exit 1
     fi
