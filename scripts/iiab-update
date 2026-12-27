@@ -80,13 +80,16 @@
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
-        calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
-        calibreweb_user=${calibreweb_user:-root}
-        calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
-        if [[ -z $calibreweb_group ]]; then
-            calibreweb_group=$(id -gn "$calibreweb_user")
-        fi
-        calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6)
+        refresh_calibreweb_account() {
+            calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
+            calibreweb_user=${calibreweb_user:-root}
+            calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
+            if [[ -z $calibreweb_group ]]; then
+                calibreweb_group=$(id -gn "$calibreweb_user")
+            fi
+            calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6 || true)
+        }
+        refresh_calibreweb_account
 
         # Run pip and yt-dlp in Calibre-Web's venv as the service user, so code
         # the service can write cannot run as root.
@@ -182,6 +185,9 @@
             ./runrole --reinstall calibre-web
         fi
 
+        # runrole above may have changed the unit's User/Group.
+        refresh_calibreweb_account
+
         # Do not change the venv while Calibre-Web is running (the normal
         # runrole branch restarts it before reaching here).
         if [[ -z ${calibreweb_was_active:-} ]] && systemctl is-active -q calibre-web; then
@@ -189,8 +195,7 @@
             echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
             systemctl stop calibre-web
         fi
-        # Root pip installs in the role can leave root-owned files in the venv;
-        # give the whole environment to the service user before running pip.
+        # Make sure the whole environment belongs to the service user before pip runs.
         if [[ -d $calibreweb_venv ]]; then
             chown -R "$calibreweb_user:$calibreweb_group" "$calibreweb_venv"
         fi
