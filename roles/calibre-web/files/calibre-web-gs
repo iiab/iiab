@@ -1,0 +1,157 @@
+#!/bin/bash
+# Ghostscript wrapper for Calibre-Web.
+# Ubuntu 26.04+ confines /usr/bin/gs with AppArmor profile /etc/apparmor.d/gs.
+# That profile allows /tmp, but not Calibre-Web's temporary folder
+# /library/downloads/calibre-web, where ImageMagick keeps the uploaded PDF and
+# asks Ghostscript to write the page.  Instead of adding that folder to the
+# system-wide profile, run Ghostscript in a private mount namespace and bind
+# only the files it was given (read-only) and its output folder under /tmp,
+# which the stock profile already allows.  Other files in the temporary folder
+# stay hidden from Ghostscript, and the rest of the system keeps using the
+# unmodified AppArmor profile.
+set -uo pipefail
+
+root=/library/downloads/calibre-web
+root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
+if ! command -v unshare >/dev/null 2>&1 || ! command -v mount >/dev/null 2>&1; then
+    exec /usr/bin/gs "$@"
+fi
+euid=$(id -u)
+tmp=$(mktemp -d /tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+scratch=""
+outstage=""
+cleanup() {
+    [ -n "$outstage" ] && rm -rf -- "$outstage"
+    [ -n "$scratch" ] && rm -rf -- "$scratch"
+    [ -n "$tmp" ] && rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+
+mkdir -p "$tmp/tmp" "$tmp/out" || exit 1
+chmod 700 "$tmp" "$tmp/tmp" "$tmp/out"
+: > "$tmp/args" || exit 1
+: > "$tmp/mounts" || exit 1
+
+in_root() {
+    case "$1" in
+        "$root"|"$root"/*|"$root_real"|"$root_real"/*) return 0 ;;
+    esac
+    return 1
+}
+
+orig_outarg=""
+orig_outdir=""
+rewrite_out=0
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            p=${a#-sOutputFile=}
+            if [[ "$p" == "$root"/* || "$p" == "$root_real"/* ]]; then
+                dir=${p%/*}
+                real=$(readlink -f -- "$dir" 2>/dev/null) || real=""
+                if [ -n "$real" ] && in_root "$real"; then
+                    orig_outarg=$p
+                    orig_outdir=$dir
+                    rewrite_out=1
+                fi
+            fi
+            ;;
+    esac
+done
+
+if [ "$rewrite_out" = 1 ]; then
+    outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
+    chmod 700 "$outstage"
+    # AppArmor's /tmp rule only applies to files owned by the user running gs.
+    # On a FAT disk mounted with uid=1000, files in the temp folder belong to
+    # someone else, so stage there and put the result back afterwards.
+    if [ "$(stat -c %u -- "$outstage" 2>/dev/null)" != "$euid" ]; then
+        rm -rf -- "$outstage"
+        scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+        outstage="$scratch/out"
+        mkdir -p "$outstage" || exit 1
+        chmod 700 "$scratch" "$outstage"
+    fi
+    printf '%s\0%s\0%s\0' "$outstage" "$tmp/out" "rw" >> "$tmp/mounts" || exit 1
+    base=${orig_outarg##*/}
+    printf '%s\0' "-sOutputFile=$tmp/out/$base" >> "$tmp/args" || exit 1
+fi
+
+n=0
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            if [ "$rewrite_out" = 1 ]; then
+                case "${a#-sOutputFile=}" in
+                    "$root"/*|"$root_real"/*) continue ;;
+                esac
+            fi
+            printf '%s\0' "$a" >> "$tmp/args" || exit 1
+            ;;
+        -f*)
+            p=${a#-f}
+            candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
+            if [ -n "$candidate" ] && [ -f "$candidate" ] && in_root "$candidate"; then
+                src=$candidate
+            else
+                src=""
+            fi
+            if [ -n "$src" ]; then
+                if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
+                    [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+                    chmod 700 "$scratch"
+                    cp -- "$src" "$scratch/in$n" || exit 1
+                    src="$scratch/in$n"
+                    chmod 600 "$src" 2>/dev/null || true
+                fi
+                dest="$tmp/in$n"
+                : > "$dest" || exit 1
+                chmod 600 "$dest"
+                printf '%s\0%s\0%s\0' "$src" "$dest" "ro" >> "$tmp/mounts" || exit 1
+                printf '%s\0' "-f$dest" >> "$tmp/args" || exit 1
+                n=$((n+1))
+            else
+                printf '%s\0' "$a" >> "$tmp/args" || exit 1
+            fi
+            ;;
+        *) printf '%s\0' "$a" >> "$tmp/args" || exit 1 ;;
+    esac
+done
+
+unshare --mount --propagation private -- bash -c '
+    tmp=$1
+    mapfile -d "" mounts < "$tmp/mounts"
+    for ((i=0; i<${#mounts[@]}; i+=3)); do
+        src=${mounts[i]}; dest=${mounts[i+1]}; mode=${mounts[i+2]}
+        mount --bind "$src" "$dest" 2>/dev/null || exit 90
+        if [ "$mode" = ro ]; then
+            mount -o remount,bind,ro "$dest" 2>/dev/null || exit 91
+        fi
+    done
+    : > "$tmp/ready" || exit 92
+    mapfile -d "" args < "$tmp/args"
+    export TMPDIR="$tmp/tmp"
+    exec /usr/bin/gs "${args[@]}"
+' _ "$tmp"
+rc=$?
+
+if [ ! -e "$tmp/ready" ]; then
+    # unshare or mount is unavailable (e.g. proot): keep the old behavior.
+    rm -rf -- "$tmp"
+    [ -n "$outstage" ] && rm -rf -- "$outstage"
+    [ -n "$scratch" ] && rm -rf -- "$scratch"
+    tmp=""; outstage=""; scratch=""
+    exec /usr/bin/gs "$@"
+fi
+
+if [ "$rc" = 0 ] && [ "$rewrite_out" = 1 ]; then
+    shopt -s dotglob nullglob
+    files=("$outstage"/*)
+    if [ ${#files[@]} -gt 0 ]; then
+        mv -f -- "${files[@]}" "$orig_outdir/" 2>/dev/null || rc=92
+    fi
+fi
+exit "$rc"
