@@ -80,13 +80,30 @@
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
         calibreweb_src=/usr/local/calibre-web-py3
         calibreweb_venv=$calibreweb_src/.venv
+        calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
+        calibreweb_user=${calibreweb_user:-root}
+        calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
+        if [[ -z $calibreweb_group ]]; then
+            calibreweb_group=$(id -gn "$calibreweb_user")
+        fi
+        calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6)
+
+        # Run pip and yt-dlp in Calibre-Web's venv as the service user, so code
+        # the service can write cannot run as root.
+        run_calibreweb() {
+            if [[ $calibreweb_user == root ]]; then
+                "$@"
+            else
+                runuser -u "$calibreweb_user" -- env HOME="${calibreweb_home:-/tmp}" "$@"
+            fi
+        }
 
         # The role installs lb (library) and yt-dlp into the venv.  An existing
         # box gets the latest library here, with or without -f, and drops what
         # earlier installs left behind.
         sync_calibreweb_lb() {
             echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c $calibreweb_src/requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
-            "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
+            run_calibreweb "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
                 || echo "library could not be upgraded"
             # Age the timestamp so yt-dlp-updater runs on the next download.
             # The service cannot create it in scripts/ under ProtectSystem=strict,
@@ -95,7 +112,7 @@
             if [[ ! -e $stamp ]]; then
                 install -m 0644 /dev/null "$stamp"
             fi
-            chown --reference="$calibreweb_venv" "$stamp"
+            chown "$calibreweb_user:$calibreweb_group" "$stamp"
             chmod 0644 "$stamp"
             touch -d @0 "$stamp"
             # Link lb and yt-dlp for the command line (an lb or yt-dlp the
@@ -114,14 +131,8 @@
                 done
             fi
             echo -e "\e[4mNow running: $calibreweb_venv/bin/yt-dlp --version    # the next download updates it\e[0m\n"
-            "$calibreweb_venv/bin/yt-dlp" --version || true
+            run_calibreweb "$calibreweb_venv/bin/yt-dlp" --version || true
         }
-
-        calibreweb_lb_synced=
-        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
-            sync_calibreweb_lb
-            calibreweb_lb_synced=1
-        fi
 
         if [[ $1 == "-f" || $1 == "--fast" ]]; then
             # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
@@ -147,14 +158,14 @@
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
-                "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
+                run_calibreweb "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
                 # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
                 # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
                 case $(dpkg --print-architecture) in
                     amd64|arm64)
                         if [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
                             echo -e "\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60\e[0m\n"
-                            if "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60 > /dev/null && [[ -x $calibreweb_venv/bin/deno ]]; then
+                            if run_calibreweb "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60 > /dev/null && [[ -x $calibreweb_venv/bin/deno ]]; then
                                 if [[ -L /usr/local/bin/deno || ! -e /usr/local/bin/deno ]]; then
                                     ln -sf "$calibreweb_venv/bin/deno" /usr/local/bin/deno
                                 fi
@@ -171,14 +182,25 @@
             ./runrole --reinstall calibre-web
         fi
 
-        # If the branch above just created the venv (role reinstall/migration),
-        # finish the lb setup that the first check skipped.
-        if [[ -z $calibreweb_lb_synced ]]; then
-            if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
-                sync_calibreweb_lb
-            elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
-                echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
-            fi
+        # Do not change the venv while Calibre-Web is running (the normal
+        # runrole branch restarts it before reaching here).
+        if [[ -z ${calibreweb_was_active:-} ]] && systemctl is-active -q calibre-web; then
+            calibreweb_was_active=1
+            echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
+            systemctl stop calibre-web
+        fi
+        # Root pip installs in the role can leave root-owned files in the venv;
+        # give the whole environment to the service user before running pip.
+        if [[ -d $calibreweb_venv ]]; then
+            chown -R "$calibreweb_user:$calibreweb_group" "$calibreweb_venv"
+        fi
+
+        # After the pull, so pip follows the new requirements.txt.  The role
+        # creates the venv too, when runrole ran above.
+        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+            sync_calibreweb_lb
+        elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
+            echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
         fi
         # Once cps/constants.py sets LB_WRAPPER, Calibre-Web runs the
         # scripts/lb-wrapper of its checkout.  The old copy is set aside, not
