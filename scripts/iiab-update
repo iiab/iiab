@@ -101,6 +101,21 @@
             fi
         }
 
+        stop_calibreweb_if_active() {
+            if [[ -z ${calibreweb_was_active:-} ]] && systemctl is-active -q calibre-web; then
+                calibreweb_was_active=1
+                echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
+                systemctl stop calibre-web
+            fi
+        }
+
+        chown_calibreweb_venv() {
+            if [[ -d $calibreweb_venv ]]; then
+                # -h prevents changing ownership of symlink targets planted by the service
+                chown -hR "$calibreweb_user:$calibreweb_group" "$calibreweb_venv"
+            fi
+        }
+
         # The role installs lb (library) and yt-dlp into the venv.  An existing
         # box gets the latest library here, with or without -f, and drops what
         # earlier installs left behind.
@@ -115,7 +130,7 @@
             if [[ ! -e $stamp ]]; then
                 install -m 0644 /dev/null "$stamp"
             fi
-            chown "$calibreweb_user:$calibreweb_group" "$stamp"
+            chown -h "$calibreweb_user:$calibreweb_group" "$stamp"
             chmod 0644 "$stamp"
             touch -d @0 "$stamp"
             # Link lb and yt-dlp for the command line (an lb or yt-dlp the
@@ -160,6 +175,7 @@
                 systemctl stop calibre-web
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
+                chown_calibreweb_venv
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
                 run_calibreweb "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
                 # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
@@ -190,15 +206,9 @@
 
         # Do not change the venv while Calibre-Web is running (the normal
         # runrole branch restarts it before reaching here).
-        if [[ -z ${calibreweb_was_active:-} ]] && systemctl is-active -q calibre-web; then
-            calibreweb_was_active=1
-            echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
-            systemctl stop calibre-web
-        fi
+        stop_calibreweb_if_active
         # Make sure the whole environment belongs to the service user before pip runs.
-        if [[ -d $calibreweb_venv ]]; then
-            chown -R "$calibreweb_user:$calibreweb_group" "$calibreweb_venv"
-        fi
+        chown_calibreweb_venv
 
         # After the pull, so pip follows the new requirements.txt.  The role
         # creates the venv too, when runrole ran above.
