@@ -426,8 +426,8 @@
   set_fact:
     calibreweb_ownership_paths: "{{ (([calibreweb_home | realpath, calibreweb_config | realpath, calibreweb_state_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + calibreweb_existing_library_folders) | unique | list) }}"
 
-# chown and chmod fail on vfat/exFAT.  Skip them there if the service user can
-# already write to the folder; otherwise stop with a clear mount-option hint.
+# chown and chmod fail on vfat/exFAT.  Skip them there, and warn (do not fail
+# the install) if the service user cannot write to the folder yet.
 - name: Check filesystem type of Calibre-Web folders
   environment:
     calibreweb_path: "{{ item }}"
@@ -468,12 +468,14 @@
   failed_when: false
   when: calibreweb_user != 'root'
 
-- name: Stop if {{ calibreweb_user }} cannot write to a FAT/exFAT Calibre-Web folder
-  fail:
+- name: Warn if {{ calibreweb_user }} cannot write to a FAT/exFAT Calibre-Web folder
+  debug:
     msg: >-
-      {{ item.stdout | trim }}. Mount the filesystem so {{ calibreweb_user }}
-      (uid={{ calibreweb_uid.stdout }}) can write there, for example with
-      uid={{ calibreweb_uid.stdout }} in its mount options.
+      WARNING: {{ item.stdout | trim }}. Calibre-Web may not be able to upload
+      or download until this is fixed. Mount the filesystem so
+      {{ calibreweb_user }} (uid={{ calibreweb_uid.stdout }}) can write there,
+      for example with uid={{ calibreweb_uid.stdout }} or umask=0000 in its
+      mount options.
   loop: "{{ calibreweb_fat_write_check.results | default([]) }}"
   when: item.rc | default(0) != 0
 
