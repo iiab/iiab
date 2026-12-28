@@ -131,12 +131,26 @@
             # Age the timestamp so yt-dlp-updater runs on the next download.
             # The role keeps it in the service's state directory.
             local stamp=$calibreweb_stamp
-            if [[ ! -e $stamp ]]; then
-                install -m 0644 /dev/null "$stamp"
-            fi
-            chown -h "$calibreweb_user:$calibreweb_group" "$stamp"
-            chmod 0644 "$stamp"
-            touch -d @0 "$stamp"
+            python3 - "$stamp" "$calibreweb_user" "$calibreweb_group" <<'PY'
+import grp
+import os
+import pwd
+import stat
+import sys
+
+path, user, group = sys.argv[1:]
+uid = pwd.getpwnam(user).pw_uid
+gid = grp.getgrnam(group).gr_gid
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o644)
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise RuntimeError(f"refusing non-regular timestamp file: {path}")
+    os.fchown(fd, uid, gid)
+    os.fchmod(fd, 0o644)
+    os.utime(fd, ns=(0, 0))
+finally:
+    os.close(fd)
+PY
             # Link lb and yt-dlp for the command line (an lb or yt-dlp the
             # admin put there is kept), then remove pipx's copies.
             for b in lb yt-dlp; do
