@@ -7,6 +7,8 @@
 $title = "Upload to USB Results";
 include("upload2usb.php");
 
+umask(0000);
+
 //get folder path where file will be stored
 $target_folder_path = getTargetFolderPath(1);
 $uploaded_filename = basename($_FILES["uploaded_file"]["name"]);
