@@ -78,20 +78,58 @@
     fi
 
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
-        calibreweb_src=/usr/local/calibre-web-py3
-        calibreweb_venv=$calibreweb_src/.venv
+        calibreweb_env=/etc/default/calibre-web
+        read_calibreweb_env() {
+            local key=$1
+            [[ -r $calibreweb_env ]] || return 0
+            (
+                # shellcheck disable=SC1090
+                . "$calibreweb_env"
+                printf '%s' "${!key-}"
+            )
+        }
+        calibreweb_src=$(read_calibreweb_env CALIBREWEB_SRC_PATH)
+        calibreweb_src=${calibreweb_src:-/usr/local/calibre-web-py3}
+        calibreweb_venv=$(read_calibreweb_env CALIBREWEB_VENV_PATH)
+        calibreweb_venv=${calibreweb_venv:-$calibreweb_src/.venv}
+        detect_calibreweb_service_manager() {
+            local manager
+            manager=$(read_calibreweb_env CALIBREWEB_SERVICE_MANAGER)
+            if [[ -z $manager ]]; then
+                if [[ ! -d /run/systemd/system ]] && command -v pdsm > /dev/null; then
+                    manager=pdsm
+                else
+                    manager=systemd
+                fi
+            fi
+            printf '%s' "$manager"
+        }
+        calibreweb_service_manager=$(detect_calibreweb_service_manager)
+
         refresh_calibreweb_account() {
-            calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
-            calibreweb_user=${calibreweb_user:-root}
-            calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
+            local env_user env_group env_stamp
+            calibreweb_service_manager=$(detect_calibreweb_service_manager)
+            env_user=$(read_calibreweb_env CALIBREWEB_USER)
+            env_group=$(read_calibreweb_env CALIBREWEB_GROUP)
+            env_stamp=$(read_calibreweb_env YT_DLP_UPDATE_TIMESTAMP_FILE)
+            if [[ $calibreweb_service_manager == systemd ]]; then
+                calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
+                calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
+                calibreweb_stamp=$(systemctl show -p Environment --value calibre-web 2> /dev/null | tr ' ' '\n' | sed -n 's/^YT_DLP_UPDATE_TIMESTAMP_FILE=//p' | tail -n 1)
+            else
+                calibreweb_user=$env_user
+                calibreweb_group=$env_group
+                calibreweb_stamp=$env_stamp
+            fi
+            calibreweb_user=${calibreweb_user:-${env_user:-root}}
+            calibreweb_group=${calibreweb_group:-$env_group}
             if [[ -z $calibreweb_group ]]; then
                 calibreweb_group=$(id -gn "$calibreweb_user")
             fi
             calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6 || true)
-            calibreweb_stamp=$(systemctl show -p Environment --value calibre-web 2> /dev/null | tr ' ' '\n' | sed -n 's/^YT_DLP_UPDATE_TIMESTAMP_FILE=//p' | tail -n 1)
             if [[ -z $calibreweb_stamp ]]; then
-                # Older unit: the updater uses its default in the checkout.
-                calibreweb_stamp=$calibreweb_src/scripts/stamp-yt-dlp-update.timer
+                # Older unit or install: the updater uses its default in the checkout.
+                calibreweb_stamp=${env_stamp:-$calibreweb_src/scripts/stamp-yt-dlp-update.timer}
             fi
         }
         refresh_calibreweb_account
@@ -106,11 +144,37 @@
             fi
         }
 
+        calibreweb_service_active() {
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                pdsm status calibre-web > /dev/null 2>&1
+            else
+                systemctl is-active -q calibre-web
+            fi
+        }
+
+        calibreweb_service_enabled() {
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                [[ -e /usr/local/pdsm/services-enabled/calibre-web ]]
+            else
+                systemctl is-enabled -q calibre-web
+            fi
+        }
+
+        calibreweb_service_do() {
+            local action=$1
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                echo -e "\e[4mNow running: pdsm $action calibre-web\e[0m\n"
+                pdsm "$action" calibre-web
+            else
+                echo -e "\e[4mNow running: systemctl $action calibre-web\e[0m\n"
+                systemctl "$action" calibre-web
+            fi
+        }
+
         stop_calibreweb_if_active() {
-            if [[ -z ${calibreweb_was_active:-} ]] && systemctl is-active -q calibre-web; then
+            if [[ -z ${calibreweb_was_active:-} ]] && calibreweb_service_active; then
                 calibreweb_was_active=1
-                echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
-                systemctl stop calibre-web
+                calibreweb_service_do stop
             fi
         }
 
@@ -186,11 +250,10 @@ PY
                     echo -e "\n\e[41;1mIn $calibreweb_src, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
                     exit 1
                 fi
-                if systemctl is-active -q calibre-web; then
+                if calibreweb_service_active; then
                     calibreweb_was_active=1
                 fi
-                echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
-                systemctl stop calibre-web
+                calibreweb_service_do stop
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
                 chown_calibreweb_venv
@@ -240,7 +303,7 @@ PY
         # executable, as it may hold an admin's own options -- unless the
         # service still points to it.
         if grep -q "^LB_WRAPPER" "$calibreweb_src/cps/constants.py" 2> /dev/null && [[ -e /usr/local/bin/lb-wrapper ]] \
-            && ! systemctl show calibre-web -p Environment | grep -q "LB_WRAPPER=/usr/local/bin/lb-wrapper"; then
+            && { [[ $calibreweb_service_manager == pdsm ]] || ! systemctl show calibre-web -p Environment 2> /dev/null | grep -q "LB_WRAPPER=/usr/local/bin/lb-wrapper"; }; then
             echo -e "\e[4mNow running: mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak\e[0m\n"
             mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak
             # chmod would follow a link into the checkout
@@ -248,9 +311,8 @@ PY
         fi
         # Last, as pip changes the venv that Calibre-Web starts from.  Skipped
         # with 'calibreweb_enabled: False', unless -f stopped it above.
-        if [[ -n $calibreweb_was_active ]] || systemctl is-enabled -q calibre-web; then
-            echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
-            systemctl restart calibre-web
+        if [[ -n $calibreweb_was_active ]] || calibreweb_service_enabled; then
+            calibreweb_service_do restart
         fi
     fi
 
