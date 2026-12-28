@@ -54,7 +54,7 @@ function getTargetFolderPath ($create_folder_p) {
                'exception_msg' => "Not able to create upload directory. <br/>Make sure 'usb_lib_writable_sticks' is set to 'True'. <br/><br/>"
              ];
 	 
-             mkdir($target_folder_path, 0777) or throw new RuntimeException(json_encode($exception_data));
+             mkdir($target_folder_path, 0770) or throw new RuntimeException(json_encode($exception_data));
          }
          return $target_folder_path;
 }

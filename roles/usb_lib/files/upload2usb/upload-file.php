@@ -7,6 +7,11 @@
 $title = "Upload to USB Results";
 include("upload2usb.php");
 
+// New files and folders are group-writable for the shared iiab-media group,
+// but not accessible to other users.  The USB mount root is setgid, so they
+// inherit that group.
+umask(0007);
+
 //get folder path where file will be stored
 $target_folder_path = getTargetFolderPath(1);
 $uploaded_filename = basename($_FILES["uploaded_file"]["name"]);
