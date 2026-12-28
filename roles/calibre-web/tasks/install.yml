@@ -451,17 +451,23 @@
       - "{{ calibreweb_log }}"
   when: not appdb.stat.exists
 
-- name: Point config_logfile in an existing app.db at {{ calibreweb_log }}, if it was the old default
+- name: Point config_logfile in an existing app.db at the managed logfile {{ calibreweb_log }}
   command:
     argv:
       - python3
       - -c
-      - "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); cur = c.execute('UPDATE settings SET config_logfile = ? WHERE config_logfile = ?', (sys.argv[2], sys.argv[3])); c.commit(); print('updated') if cur.rowcount else None"
+      - |
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1])
+        old = c.execute("SELECT config_logfile FROM settings LIMIT 1").fetchone()
+        if old and old[0] and old[0] != sys.argv[2]:
+            c.execute("UPDATE settings SET config_logfile = ?", (sys.argv[2],))
+            c.commit()
+            print(old[0])
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
       - "{{ calibreweb_log }}"
-      - /var/log/calibre-web.log
   register: calibreweb_logfile_migrated
-  changed_when: "'updated' in calibreweb_logfile_migrated.stdout"
+  changed_when: calibreweb_logfile_migrated.stdout | length > 0
   when: appdb.stat.exists
 
 # CALIBRE_DBPATH moves gdrive.db, settings.yaml, the Google credentials and
