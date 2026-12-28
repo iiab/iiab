@@ -7,6 +7,8 @@
 $title = "Upload to USB Results";
 include("upload2usb.php");
 
+// Keep uploaded folders and files writable on native Linux USB drives, so they
+// stay usable when the drive is moved to another system.
 umask(0000);
 
 //get folder path where file will be stored
