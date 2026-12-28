@@ -136,8 +136,10 @@ only trusted library folders. A library in another user's home folder should
 be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
 parent folder allows access.
 
-On a USB disk, use a subfolder and not the disk's top folder, e.g.
-``/media/usb0``: IIAB gives that one to ``www-data`` each time it is mounted.
+On a USB disk, use a subfolder such as ``/media/usb0/books`` to keep
+Calibre-Web's files separate from Upload2USB's ``UPLOADS.*`` folders. The disk's
+top folder is owned by ``www-data`` each time it is mounted (and is writable by
+local users when ``usb_lib_writable_sticks`` is enabled).
 
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
@@ -155,7 +157,7 @@ You can manage the backend Calibre-Web server with systemd commands like::
   systemctl stop calibre-web
   systemctl restart calibre-web
 
-Run all commands
+Run those systemd commands
 `as root <https://unix.stackexchange.com/questions/3063/how-do-i-run-a-command-as-the-system-administrator-root>`_.
 
 Calibre-Web's key and certificate settings, and ports below 1024, need root
