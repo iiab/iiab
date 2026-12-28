@@ -96,6 +96,16 @@
   loop: "{{ (calibreweb_groups.stdout | default('')).split() | intersect(['root', 'sudo', 'admin', 'wheel', 'docker', 'lxd', 'disk']) }}"
   when: calibreweb_user != 'root'
 
+- name: Warn if calibreweb_port is below 1024 and {{ calibreweb_user }} cannot bind it
+  debug:
+    msg: >-
+      WARNING: calibreweb_port {{ calibreweb_port }} is below 1024, which
+      {{ calibreweb_user }} cannot bind. Use NGINX for ports below 1024
+      (as IIAB does by default).
+  when:
+    - calibreweb_user != 'root'
+    - calibreweb_port | int < 1024
+
 # Official upstream instructions:
 # apt install python3-pip python3-venv
 # https://github.com/janeczku/calibre-web/wiki/Manual-installation
@@ -515,44 +525,6 @@
   debug:
     msg: "WARNING: {{ item }}"
   loop: "{{ calibreweb_db_folders.stderr_lines | default([]) }}"
-
-# Calibre-Web's own HTTPS settings need root access that the service user lacks.
-- name: Check whether {{ calibreweb_user }} can use Calibre-Web's own HTTPS and privileged port settings
-  environment:
-    calibreweb_db: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-    calibreweb_check_user: "{{ calibreweb_user }}"
-  shell: |
-    runuser -u "$calibreweb_check_user" -- python3 - "$calibreweb_db" <<'PY'
-    import os, sqlite3, sys
-    db = sqlite3.connect(sys.argv[1])
-    columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
-    fields = [f for f in ("config_keyfile", "config_certfile", "config_port") if f in columns]
-    row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone() if fields else ()
-    values = dict(zip(fields, row or ()))
-    for field in ("config_keyfile", "config_certfile"):
-        path = values.get(field)
-        if path and not any(ord(ch) < 32 or ord(ch) == 127 for ch in path) and not os.access(path, os.R_OK):
-            print("%s (%s) is not readable by the service user" % (path, field))
-    port = values.get("config_port")
-    if port is not None and str(port).isdigit() and int(port) < 1024:
-        print("config_port %s is below 1024" % port)
-    PY
-  register: calibreweb_privileged_settings
-  changed_when: false
-  failed_when: false
-  when: calibreweb_user != 'root' and appdb.stat.exists
-
-- name: Warn if Calibre-Web's own HTTPS or privileged port settings cannot work as {{ calibreweb_user }}
-  debug:
-    msg: >-
-      WARNING: {{ item }}. Calibre-Web may fall back to plain HTTP or fail to
-      start. Use NGINX for HTTPS and ports below 1024 instead (as IIAB does by
-      default).
-  loop: "{{ calibreweb_privileged_settings.stdout_lines | default([]) }}"
-  when:
-    - calibreweb_user != 'root'
-    - appdb.stat.exists
-    - item | length > 0
 
 - name: Set extra Calibre-Web library folders
   set_fact:
