@@ -116,9 +116,11 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
-Calibre-Web runs as the unprivileged ``calibreweb`` user. If you later change
-**Location of Calibre Database** to another folder inside ``/library``, make
-``calibreweb`` its owner first (this works without Internet too)::
+Calibre-Web runs as the unprivileged ``calibreweb`` user. On PRoot (e.g.
+Android), pdsm starts it as ``root`` instead because PRoot has no systemd
+sandbox. If you later change **Location of Calibre Database** to another folder
+inside ``/library``, make ``calibreweb`` its owner first (this works without
+Internet too)::
 
   sudo chown -R calibreweb: /library/mybooks
 
