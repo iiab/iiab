@@ -124,11 +124,9 @@
 # Ghostscript out of that folder.  Leave the system profile alone: put a wrapper named
 # gs in Calibre-Web's PATH (see the service template) that runs Ghostscript in a
 # bubblewrap mount namespace with only its input and output files under /tmp, which
-# the stock profile already allows.  Works with an unprivileged service user too.
-- name: Does the OS have AppArmor profile /etc/apparmor.d/gs, for Ghostscript?
-  stat:
-    path: /etc/apparmor.d/gs
-  register: calibreweb_gs_profile
+# the stock profile already allows.  Use the wrapper on every OS so Ghostscript is
+# sandboxed there too; it falls back to plain gs when bubblewrap cannot run.  Works
+# with an unprivileged service user too.
 
 # Ownership and modes are set together later, so FAT/exFAT folders (whose
 # ownership cannot be changed) are handled as well as symlinked folders.
@@ -306,30 +304,26 @@
     msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout not in ['amd64', 'arm64']
 
-- name: Install Ghostscript wrapper {{ calibreweb_gs_wrapper_dir }}/gs, if the OS has that profile
-  when: calibreweb_gs_profile.stat.exists
-  block:
+- name: Install bubblewrap, to run Ghostscript in a mount namespace for PDF covers
+  package:
+    name: bubblewrap
+    state: present
 
-    - name: Install bubblewrap, to run Ghostscript in a mount namespace for PDF covers
-      package:
-        name: bubblewrap
-        state: present
+- name: Create {{ calibreweb_gs_wrapper_dir }} for the Ghostscript wrapper
+  file:
+    path: "{{ calibreweb_gs_wrapper_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
 
-    - name: Create {{ calibreweb_gs_wrapper_dir }} for the Ghostscript wrapper
-      file:
-        path: "{{ calibreweb_gs_wrapper_dir }}"
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-
-    - name: Install {{ calibreweb_gs_wrapper_dir }}/gs (runs Ghostscript in a bubblewrap mount namespace)
-      copy:
-        src: calibre-web-gs
-        dest: "{{ calibreweb_gs_wrapper_dir }}/gs"
-        owner: root
-        group: root
-        mode: "0755"
+- name: Install {{ calibreweb_gs_wrapper_dir }}/gs (runs Ghostscript in a bubblewrap mount namespace)
+  copy:
+    src: calibre-web-gs
+    dest: "{{ calibreweb_gs_wrapper_dir }}/gs"
+    owner: root
+    group: root
+    mode: "0755"
 
 - name: Ensure Calibre-Web log files exist and are owned by {{ calibreweb_user }}:{{ calibreweb_group }}
   file:
