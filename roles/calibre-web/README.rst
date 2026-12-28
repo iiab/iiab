@@ -137,9 +137,11 @@ be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
 parent folder allows access.
 
 On a USB disk, use a subfolder such as ``/media/usb0/books`` to keep
-Calibre-Web's files separate from Upload2USB's ``UPLOADS.*`` folders. The disk's
-top folder is owned by ``www-data`` each time it is mounted (and is writable by
-local users when ``usb_lib_writable_sticks`` is enabled).
+Calibre-Web's files separate from Upload2USB's ``UPLOADS.*`` folders. With
+``usb_lib_writable_sticks`` enabled, native Linux USB drives are made
+world-writable on mount and Calibre-Web creates world-writable media files, so
+the drive stays usable when moved to another system. FAT/exFAT/NTFS drives are
+mounted with ``umask=0000`` for the same reason.
 
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on

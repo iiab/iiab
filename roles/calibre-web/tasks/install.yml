@@ -587,12 +587,8 @@
 
 - name: Set Calibre-Web config ownership paths
   set_fact:
-    calibreweb_config_ownership_paths: >-
-      {{
-        []
-        if calibreweb_config.startswith(calibreweb_home ~ '/')
-        else [calibreweb_config | realpath]
-      }}
+    calibreweb_config_ownership_paths:
+      - "{{ calibreweb_config | realpath }}"
 
 - name: Set existing trusted Calibre-Web library ownership paths
   set_fact:
@@ -666,19 +662,21 @@
     follow: false
   loop: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list }}"
 
-- name: Restrict permissions of Calibre-Web downloads, state, cache and log folders
+- name: Restrict permissions of private Calibre-Web folders
   file:
-    path: "{{ item | realpath }}"
+    path: "{{ item.path | realpath }}"
     state: directory
     owner: "{{ calibreweb_user }}"
     group: "{{ calibreweb_group }}"
-    mode: "0750"
+    mode: "{{ item.mode }}"
   loop:
-    - /library/downloads/calibre-web
-    - "{{ calibreweb_state_dir }}"
-    - "{{ calibreweb_cache_dir }}"
-    - "{{ calibreweb_log_dir }}"
-  when: (item | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+    - {path: /library/downloads/calibre-web, mode: "0750"}
+    - {path: "{{ calibreweb_state_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_log_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_config }}", mode: "0750"}
+    - {path: "{{ calibreweb_venv_path }}", mode: "0700"}
+  when: (item.path | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
 
 - name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
   environment:
