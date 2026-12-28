@@ -27,8 +27,9 @@ CC_BY_NC_SA_MAPS_DOT_BLACK = """
 (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 """.strip().replace("\n", " ")
 
-CC_BY_NC_SA_IIAB = "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite (Contains modified Copernicus Sentinel data 2025)"
+CC_BY_NC_SA_IIAB_Z13 = "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 0-13 (Contains modified Copernicus Sentinel data 2025)"
 
+CC_BY_IIAB_Z6 = "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6 (Contains modified Copernicus Sentinel data 2025)"
 
 # The order that makes sense for explanation in this file may not make as much
 # sense in the generated file. So here, we can reorder it before it gets generated.
@@ -146,6 +147,16 @@ satellite_tiles = {
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
+    "6-iiab": {
+      "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z06.pmtiles",
+      "details": fix_multiline_spacing("""
+        Low quality "IIAB" satellite, up to zoom level 6
+
+        NOTE: `maps_satellite_zoom: 6-iiab` has tiles that are twice as wide (and twice as tall) as it
+        would be for `maps_satellite_zoom: 6`, making it equivalent (in resolution) to `maps_satellite_zoom: 7`.
+      """),
+      "license": CC_BY_IIAB_Z6,
+    },
     "7-iiab": {
       "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z07.pmtiles",
       "details": fix_multiline_spacing("""
@@ -154,7 +165,7 @@ satellite_tiles = {
         NOTE: `maps_satellite_zoom: 7-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 7`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 8`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
     9: {
       "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z09.pmtiles",
@@ -171,7 +182,7 @@ satellite_tiles = {
         NOTE: `maps_satellite_zoom: 9-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 9`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
     11: {
       "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z11.pmtiles",
@@ -194,12 +205,15 @@ satellite_tiles = {
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
-    "none": {
-      "details": fix_multiline_spacing("""
-        Disable satellite. There is no URL associated with this option because it doesn't download anything.
 
-        NOTE: This will not necessarily delete any satellite files you have downloaded previously.
-      """),
+    # DEPRECATED
+    "none": {
+      "hidden": True,
+      #"details": fix_multiline_spacing("""
+      #  Disable satellite. There is no URL associated with this option because it doesn't download anything.
+      #
+      #  NOTE: This will not necessarily delete any satellite files you have downloaded previously.
+      #"""),
     },
     "4-ci": {
       "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z04.pmtiles",
@@ -210,6 +224,16 @@ satellite_tiles = {
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
+    "12-iiab": {
+      "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z12.pmtiles",
+      "details": fix_multiline_spacing("""
+        Pretty high quality quality "IIAB" satellite, up to zoom level 12
+
+        NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
+        making it equivalent (in resolution) to `maps_satellite_zoom: 13`.
+      """),
+      "license": CC_BY_NC_SA_IIAB_Z7,
+    },
     "13-iiab": {
       "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z13.pmtiles",
       "details": fix_multiline_spacing("""
@@ -218,9 +242,9 @@ satellite_tiles = {
         NOTE: `maps_satellite_zoom: 13-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 13`,
         making it equivalent (in resolution) to a hypothetical `maps_satellite_zoom: 14`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
-  }, ["none", "4-ci", 7, "7-iiab", 9, "9-iiab", 11, 12, 13, "13-iiab"]),
+  }, ["none", "4-ci", "6-iiab", 7, "7-iiab", 9, "9-iiab", 11, 12, "12-iiab", 13, "13-iiab"]),
 }
 
 terrain_tiles = {
@@ -382,6 +406,8 @@ with open("MAPS_CATALOG_DETAILS.md", "w") as f:
     for map_type in catalog:
         f.write(f"# {catalog[map_type]['title']}\n{catalog[map_type]['details']}\n\n---\n\n")
         for zoom, file in catalog[map_type]["tiles"].items():
+            if file.get('hidden'):
+                continue
             file_size = f" ({file['size']})" if 'size' in file else ""
             f.write(f"## `{catalog[map_type]['setting_name']}: {zoom}`{file_size}\n{file['details']}\n\n")
             if 'license' in file:
