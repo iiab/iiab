@@ -124,7 +124,8 @@ so the service is allowed to write to it::
   sudo ./runrole --reinstall calibre-web
 
 If the new folder is not already owned by ``calibreweb``, add it to
-``calibreweb_extra_library_paths`` in ``/etc/iiab/local_vars.yml`` first —
+``calibreweb_extra_library_paths`` in ``/etc/iiab/local_vars.yml`` first,
+as a list, e.g. ``calibreweb_extra_library_paths: ['/media/usb0/books']`` —
 the role recursively changes the owner of the folders listed there, so list
 only trusted library folders. A library in another user's home folder should
 be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
@@ -153,7 +154,7 @@ Calibre-Web's key and certificate settings, and ports below 1024, need root
 access that the ``calibreweb`` user does not have. Use NGINX for HTTPS (as
 IIAB does by default), or configure those in NGINX instead.
 
-``lb`` and ``yt-dlp`` run code from Calibre-Web's virtual environment, which
+``lb``, ``yt-dlp`` and ``deno`` run code from Calibre-Web's virtual environment, which
 the service user can change, so avoid running them with ``sudo``. Run them as
 ``calibreweb`` instead, or use ``sudo iiab-update`` to upgrade them.
 
