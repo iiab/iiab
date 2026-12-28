@@ -131,10 +131,12 @@ if [ ! -f /etc/debian_version ]; then    # e.g. RasPiOS, Ubuntu, Mint & Debian
     exit 1
 fi
 
-# If OS is Trisquel, make python3-pip and python3-pip-whl ("what's really
-# needed") available, and change AppArmor to enable php-fpm writing to disk.
-grep -qx 'ID=trisquel' /etc/os-release && \
-/opt/iiab/iiab/scripts/trisquel-profile-setup.sh
+# 2026-12-24: IIAB no longer supports Ubuntu 24.04 derivatives, so support for
+# Trisquel is on hold -- until Trisquel 13 pre-releases become available!
+## If OS is Trisquel, make python3-pip and python3-pip-whl ("what's really
+## needed") available, and change AppArmor to enable php-fpm writing to disk.
+#grep -qx 'ID=trisquel' /etc/os-release && \
+#/opt/iiab/iiab/scripts/trisquel-profile-setup.sh
 
 # 2021-04-26: JV & @holta WIP.  The apt-key command is going away, and the past
 # practice of putting keys in /etc/apt/trusted.gpg.d is considered insecure:
@@ -192,7 +194,6 @@ grep -qx 'ID=trisquel' /etc/os-release && \
 # 'python3-psycopg2' moved to roles/postgresql/tasks/install.yml
 # 'python3-passlib' moved to roles/munin/tasks/install.yml
 # 'python3-venv' moved to roles/2-common/tasks/packages.yml
-# 'virtualenv' for Python 2 moved to roles/kalite/tasks/install.yml
 #
 #$APT_PATH/apt -y install \
 #              python3-pymysql python3-psycopg2 python3-passlib python3-pip \
@@ -344,6 +345,70 @@ fi
 # with PR ansible/ansible#73336.  See also IIAB PRs #2647 #2652 #2653 #2655.
 echo -e "\n\nIIAB requires these ~4 Ansible Collections: (we upgrade them here if possible!)\n"
 
+COLLECTIONS_FILE=/opt/iiab/iiab/collections.yml
+COLLECTIONS_PATH=/usr/share/ansible/collections
+
+# 2026-12-27: Last-resort fallback for Galaxy outages (PRs #4639, #4640): fetch
+# each collection from its own GitHub repository at its latest release, based on
+# deldesir/iiab#564. Dependencies and 'version:' pins are NOT handled. Only
+# called after every Galaxy attempt has failed, so GitHub is never touched
+# needlessly.
+install_collections_from_github() {
+    local collections collection namespace repo url tag target tmp_target
+    if ! collections=$(awk '
+        /^[[:space:]]*#/ { next }
+        /^[[:space:]]*-[[:space:]]*name:[[:space:]]*/ {
+            sub(/^[[:space:]]*-[[:space:]]*name:[[:space:]]*/, "")
+            sub(/[[:space:]]*#.*/, "")
+            sub(/[[:space:]]+$/, "")
+            if (length($0)) print
+            next
+        }
+        /^[[:space:]]*-[[:space:]]+[^[:space:]#]/ {
+            sub(/^[[:space:]]*-[[:space:]]+/, "")
+            sub(/[[:space:]]*#.*/, "")
+            sub(/[[:space:]]+$/, "")
+            if ($0 ~ /^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$/) print
+        }
+    ' "$COLLECTIONS_FILE"); then
+        echo "ERROR: Could not read $COLLECTIONS_FILE" >&2
+        return 1
+    fi
+    if [ -z "$collections" ]; then
+        echo "ERROR: No collections found in $COLLECTIONS_FILE" >&2
+        return 1
+    fi
+    while read -r collection; do
+        [ -n "$collection" ] || continue
+        namespace=${collection%%.*}
+        repo=${collection#*.}
+        target="$COLLECTIONS_PATH/ansible_collections/$namespace/$repo"
+        url="https://github.com/ansible-collections/$collection"
+        tag=$(GIT_TERMINAL_PROMPT=0 git ls-remote --tags --refs "$url" \
+                  | sed 's|.*refs/tags/||' \
+                  | grep -E '^v?[0-9]+\.[0-9]+\.[0-9]+$' \
+                  | sort -V | tail -n 1 || true)
+        if [ -z "$tag" ]; then
+            echo "ERROR: No release tag found for $collection ($url)" >&2
+            return 1
+        fi
+        mkdir -p "$(dirname "$target")"
+        tmp_target="${target}.tmp.$$"
+        rm -rf "$tmp_target"
+        if ! GIT_TERMINAL_PROMPT=0 git -c advice.detachedHead=false clone -q --depth=1 --branch "$tag" "$url" "$tmp_target"; then
+            rm -rf "$tmp_target"
+            echo "ERROR: Could not clone $collection $tag from $url" >&2
+            return 1
+        fi
+        if ! { rm -rf "$target" && mv "$tmp_target" "$target"; }; then
+            rm -rf "$tmp_target"
+            echo "ERROR: Could not move $collection $tag into $target" >&2
+            return 1
+        fi
+        echo "$collection $tag"
+    done <<< "$collections"
+}
+
 # 2026-11-12: Ansible Galaxy (galaxy.ansible.com) served HTTP 502 Bad Gateway
 # for a few seconds, killing 15-35 min image builds here, e.g. "Failed to
 # download collection tar from 'default': HTTP Error 502: Bad Gateway".
@@ -352,22 +417,34 @@ echo -e "\n\nIIAB requires these ~4 Ansible Collections: (we upgrade them here i
 # `--force-with-deps` makes each attempt idempotent, i.e. a half-installed
 # collection from a failed attempt is simply reinstalled.
 GALAXY_RETRIES=4
+collections_installed=false
 for attempt in $(seq 1 $GALAXY_RETRIES); do
     if ansible-galaxy collection install --force-with-deps \
-                   -r /opt/iiab/iiab/collections.yml \
-                   -p /usr/share/ansible/collections; then
+                   -r "$COLLECTIONS_FILE" \
+                   -p "$COLLECTIONS_PATH"; then
+        collections_installed=true
         break
     fi
 
-    if [ "$attempt" -eq "$GALAXY_RETRIES" ]; then
-        echo -e "\nERROR: 'ansible-galaxy collection install' failed $GALAXY_RETRIES times, giving up." >&2
+    if [ "$attempt" -lt "$GALAXY_RETRIES" ]; then
+        delay=$((10 * 2 ** (attempt - 1)))    # 10s, 20s, 40s
+        echo -e "\nWARNING: 'ansible-galaxy collection install' attempt $attempt/$GALAXY_RETRIES failed (e.g. transient HTTP 502 from galaxy.ansible.com). Retrying in ${delay}s...\n"
+        sleep "$delay"
+    fi
+done
+
+if [ "$collections_installed" != true ]; then
+    if ! ansible-galaxy --version > /dev/null; then
+        echo -e "\nERROR: 'ansible-galaxy' itself is not working, giving up." >&2
         exit 1
     fi
-
-    delay=$((10 * 2 ** (attempt - 1)))    # 10s, 20s, 40s
-    echo -e "\nWARNING: 'ansible-galaxy collection install' attempt $attempt/$GALAXY_RETRIES failed (e.g. transient HTTP 502 from galaxy.ansible.com). Retrying in ${delay}s...\n"
-    sleep "$delay"
-done
+    echo -e "\nWARNING: 'ansible-galaxy collection install' failed $GALAXY_RETRIES times. Falling back to GitHub releases...\n" >&2
+    # Retry once, so a brief network problem doesn't stop an install or update
+    if ! install_collections_from_github && ! { sleep 10; install_collections_from_github; }; then
+        echo -e "\nERROR: Could not install the Ansible Collections from Galaxy or GitHub, giving up." >&2
+        exit 1
+    fi
+fi
 # 2021-02-24: 'ansible-galaxy collection list' lists those installed. (#2659)
 # 2020-11-28: The ~3 Ansible Collections used by IIAB (~37MB) once lived here:
 #    /root/.ansible/collections/ansible_collections

@@ -12,7 +12,7 @@ from pathlib import Path
 import jinja2
 import pytest
 
-TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "capture-wsgi.py.j2"
+TEMPLATE = Path(__file__).resolve().parents[1] / "templates" / "capture_wsgi.py.j2"
 
 LINUX_UA = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
@@ -64,7 +64,7 @@ def portal(tmp_path_factory):
 
     saved_argv = sys.argv
     saved_modules = {name: sys.modules.get(name) for name in ("iiab", "iiab.iiab_lib")}
-    sys.argv = ["capture-wsgi"]
+    sys.argv = ["capture_wsgi"]
     sys.modules["iiab"] = iiab
     sys.modules["iiab.iiab_lib"] = iiab_lib
     try:
@@ -178,3 +178,18 @@ def test_changed_mac_resets_completion_for_android_user_agent(
 
     assert status == "302 Moved Temporarily"
     assert headers["Location"] == "http://10.10.10.10/captive_splash"
+
+
+def test_pruning_tolerates_client_state_changes_during_scan(clean_portal):
+    class MutatingState(dict):
+        def __getitem__(self, key):
+            if key == "last_seen":
+                clean_portal.client_states["new-client"] = _completed_state(MAC_A)
+            return super().__getitem__(key)
+
+    clean_portal.client_states["stale-client"] = MutatingState(last_seen=0)
+
+    clean_portal.prune_client_states()
+
+    assert "stale-client" not in clean_portal.client_states
+    assert "new-client" in clean_portal.client_states

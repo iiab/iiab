@@ -1,22 +1,46 @@
-# 2020-01-22: Package 'uwsgi' is installed by nginx/tasks/install.yml for
-# Captive Portal (responds to browsers trying to detect a Captive Portal) and
-# also for Admin Console.
+- name: Gather service facts for legacy uWSGI cleanup
+  service_facts:
 
-# The distro-provided uwsgi-app@.service and uwsgi-app@.socket run each
-# application in its own systemd instance.
+- name: Check for the legacy Captive Portal uWSGI socket unit
+  stat:
+    path: "{{ systemd_location }}/uwsgi-app@.socket"
+  register: captiveportal_uwsgi_socket
+  when: not is_proot
 
-- name: Install /etc/uwsgi/apps-available/captiveportal.ini from template (if captiveportal_enabled)
-  template:
-    src: captiveportal.ini.j2
-    dest: /etc/uwsgi/apps-available/captiveportal.ini
-  register: captiveportal_ini
-  when: captiveportal_enabled
+# Stop the socket before its service so socket activation cannot restart the
+# legacy service during an upgrade.
+- name: Stop and disable the legacy Captive Portal uWSGI socket
+  systemd_service:
+    name: uwsgi-app@captiveportal.socket
+    enabled: false
+    state: stopped
+  when:
+    - not is_proot
+    - captiveportal_uwsgi_socket.stat.exists
 
-- name: Delete Captive Portal configuration when not captiveportal_enabled
+- name: Stop and disable the legacy Captive Portal uWSGI service
+  systemd_service:
+    name: uwsgi-app@captiveportal.service
+    enabled: false
+    state: stopped
+  when:
+    - not is_proot
+    - "'uwsgi-app@captiveportal.service' in ansible_facts.services"
+
+- name: Remove legacy Captive Portal uWSGI configuration and WSGI file
   file:
-    path: /etc/uwsgi/apps-available/captiveportal.ini
+    path: "{{ item }}"
     state: absent
-  when: not captiveportal_enabled
+  loop:
+    - /etc/uwsgi/apps-available/captiveportal.ini
+    - /opt/iiab/captiveportal/capture-wsgi.py
+
+- name: Install Captive Portal Gunicorn service
+  template:
+    src: captiveportal-gunicorn.service.j2
+    dest: /etc/systemd/system/captiveportal-gunicorn.service
+    mode: '0644'
+  register: captiveportal_gunicorn_service
 
 - name: Remove the obsolete Captive Portal dnsmasq helper
   file:
@@ -66,47 +90,33 @@
     name: nginx
     tasks_from: enable-or-disable
 
-# Stop the service before its socket, matching the Admin Console's uWSGI
-# ordering. This avoids stopping a socket while its service is still running.
-- name: Stop and disable Captive Portal uWSGI service when not captiveportal_enabled
+- name: Stop and disable Captive Portal Gunicorn service when not captiveportal_enabled
   systemd_service:
-    name: uwsgi-app@captiveportal.service
+    name: captiveportal-gunicorn.service
+    daemon_reload: yes
     enabled: false
     state: stopped
   when: not captiveportal_enabled
 
-- name: Stop and disable Captive Portal uWSGI socket when not captiveportal_enabled
+- name: Enable and start Captive Portal Gunicorn service when captiveportal_enabled
   systemd_service:
-    name: uwsgi-app@captiveportal.socket
-    enabled: false
-    state: stopped
-  when: not captiveportal_enabled
-
-# This is an idempotent start, not a restart, so the running service can stay
-# up. If a socket restart is ever needed (e.g. its drop-in changed), stop
-# uwsgi-app@captiveportal.service first, as the Admin Console role does.
-- name: Enable and start Captive Portal uWSGI socket when captiveportal_enabled
-  systemd_service:
-    name: uwsgi-app@captiveportal.socket
+    name: captiveportal-gunicorn.service
     daemon_reload: yes
     enabled: true
     state: started
   when: captiveportal_enabled
 
-- name: Enable and start Captive Portal uWSGI service when captiveportal_enabled
+- name: Restart Captive Portal Gunicorn service when its application or unit changes
   systemd_service:
-    name: uwsgi-app@captiveportal.service
-    enabled: true
-    state: started
-  when: captiveportal_enabled
-
-- name: Restart Captive Portal uWSGI service when its application changes
-  systemd_service:
-    name: uwsgi-app@captiveportal.service
+    name: captiveportal-gunicorn.service
     state: restarted
   when:
     - captiveportal_enabled
-    - (captiveportal_wsgi is defined and captiveportal_wsgi is changed) or (captiveportal_ini is defined and captiveportal_ini is changed)
+    - >-
+      (captiveportal_wsgi is defined and captiveportal_wsgi is changed)
+      or (captiveportal_gunicorn_service is defined and captiveportal_gunicorn_service is changed)
+      or (gunicorn_virtualenv_rebuild is defined and gunicorn_virtualenv_rebuild is changed)
+      or (gunicorn_install is defined and gunicorn_install is changed)
 
 # The network role normally regenerates the firewall and activates or removes
 # the Captive Portal dnsmasq diversion by running /usr/bin/iiab-gen-iptables.
