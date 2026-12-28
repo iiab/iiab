@@ -99,11 +99,12 @@
 # Official upstream instructions:
 # apt install python3-pip python3-venv
 # https://github.com/janeczku/calibre-web/wiki/Manual-installation
-- name: "Install packages: imagemagick ffmpeg"
+- name: "Install packages: imagemagick ffmpeg file"
   package:
     name:
       - imagemagick
       - ffmpeg
+      - file    # libmagic, so Calibre-Web recognizes uploaded file types
       #- python3-cryptography    # Was needed on Raspberry Pi OS (SEE iiab/calibre-web#260, janeczku/calibre-web#3183)
       #- python3-netifaces
     state: present
@@ -542,15 +543,26 @@
   set_fact:
     calibreweb_existing_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}"
 
+- name: Warn about Calibre-Web library folders that do not exist (e.g. a disk that is not mounted)
+  debug:
+    msg: >-
+      WARNING: Calibre-Web library folder {{ item }} does not exist, so its owner
+      was not changed. If it is on a disk, mount that disk, add the folder to
+      calibreweb_extra_library_paths, and run this role again.
+  loop: "{{ calibreweb_library_folders | difference(calibreweb_existing_library_folders) }}"
+
 # Upgrading from a Calibre-Web that ran as root: only root could write app.db
 # until now, so its library folder can be trusted this once, if root owns it.
+# If an earlier run was interrupted, calibreweb_user may own its top folder already.
 - name: Set library folders to hand over from root to {{ calibreweb_user }}
   set_fact:
-    calibreweb_root_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | selectattr('stat.uid', 'equalto', 0) | map(attribute='item') | reject('equalto', content_base | realpath) | list if (appdb.stat.exists and appdb.stat.uid == 0) else [] }}"
+    calibreweb_root_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | selectattr('stat.uid', 'in', [0, calibreweb_uid.stdout | int]) | map(attribute='item') | reject('equalto', content_base | realpath) | select('match', '/[^/]+/.') | list if (appdb.stat.exists and appdb.stat.uid == 0) else [] }}"
 
+# Library folders come before calibreweb_home, which holds app.db: if this is
+# interrupted, app.db still belongs to root and the next run finishes the job.
 - name: Set Calibre-Web folder ownership paths
   set_fact:
-    calibreweb_ownership_paths: "{{ (([calibreweb_home | realpath] + ([] if calibreweb_config.startswith(calibreweb_home ~ '/') else [calibreweb_config | realpath]) + [calibreweb_state_dir | realpath, calibreweb_cache_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + calibreweb_root_library_folders + (calibreweb_extra_library_paths_real | intersect(calibreweb_existing_library_folders))) | unique | list) }}"
+    calibreweb_ownership_paths: "{{ ((calibreweb_root_library_folders | difference([calibreweb_home | realpath]) + [calibreweb_home | realpath] + ([] if calibreweb_config.startswith(calibreweb_home ~ '/') else [calibreweb_config | realpath]) + [calibreweb_state_dir | realpath, calibreweb_cache_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + (calibreweb_extra_library_paths_real | intersect(calibreweb_existing_library_folders))) | unique | list) }}"
 
 - name: Set Calibre-Web writable paths
   set_fact:
@@ -558,21 +570,36 @@
 
 # chown and chmod fail on vfat/exFAT, so skip them there.  Its owner comes from
 # the mount options: a warning below names them if calibreweb_user cannot write.
-- name: Check filesystem type of Calibre-Web folders
+# For other disks, try changing the folder's owner once: network or read-only
+# disks may refuse it, while FUSE disks (e.g. mergerfs) may allow it.
+- name: Check which Calibre-Web folders can be chowned
   environment:
     calibreweb_path: "{{ item }}"
+    calibreweb_owner: "{{ calibreweb_user }}:{{ calibreweb_group }}"
+    calibreweb_uid_expected: "{{ calibreweb_uid.stdout }}"
+    calibreweb_gid_expected: "{{ calibreweb_gid }}"
   shell: |
-    real=$(realpath -e -- "$calibreweb_path")
+    real=$(realpath -e -- "$calibreweb_path") || exit 0
     fs=$(findmnt -n -o FSTYPE -T "$real" | tail -n 1)    # An automounted disk has 2 lines: autofs, then e.g. exfat
     case "$fs" in
-      vfat|msdos|exfat|ntfs|ntfs3|fuseblk|fuse*) echo "skip $real" ;;
-      *) echo "chown $real" ;;
+      vfat|msdos|exfat|ntfs|ntfs3|fuseblk) echo "skip $real"; exit 0 ;;
     esac
+    was_owned=yes
+    if [ "$(stat -c %u -- "$real")" != "$calibreweb_uid_expected" ] ||
+       [ "$(stat -c %g -- "$real")" != "$calibreweb_gid_expected" ]; then
+      was_owned=no
+    fi
+    if chown -h -- "$calibreweb_owner" "$real" 2>/dev/null; then
+      echo "chown $real"
+      [ "$was_owned" = yes ] || echo "not-owned" >&2
+    else
+      echo "skip $real"
+    fi
   args:
     executable: /bin/bash
   loop: "{{ calibreweb_ownership_paths }}"
   register: calibreweb_ownership_probe
-  changed_when: false
+  changed_when: "'not-owned' in calibreweb_ownership_probe.stderr"
 
 - name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
   file:
