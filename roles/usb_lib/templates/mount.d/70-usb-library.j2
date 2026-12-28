@@ -45,16 +45,26 @@ fi
 
 {% if usb_lib_writable_sticks %}
 # Native Linux filesystems store Unix permissions on disk and do not support
-# umask mount options.  Make the whole mount world-writable, so a USB drive
-# moved between systems stays usable without manual permission fixes.
+# umask mount options.  Make the mount root writable immediately, then make the
+# rest of the drive world-writable in the background, so a USB drive moved
+# between systems stays usable without manual permission fixes or blocking the
+# mount on a large drive.
 case "$UM_FILESYSTEM" in
     ext2|ext3|ext4|btrfs|xfs|f2fs)
         logger -t "usb_lib (70-usb-library)" "Making $UM_FILESYSTEM drive at $UM_MOUNTPOINT writable by all users"
         if ! chown "{{ apache_user }}:{{ apache_user }}" "$UM_MOUNTPOINT" ||
-           ! chmod -R a+rwX "$UM_MOUNTPOINT"; then
+           ! chmod 0777 "$UM_MOUNTPOINT"; then
             logger -t "usb_lib (70-usb-library)" "ERROR: Unable to make $UM_MOUNTPOINT writable by all users"
             exit 1
         fi
+        (
+            flock -n 9 || exit 0
+            if nice -n 19 ionice -c 2 -n 7 chmod -R a+rwX "$UM_MOUNTPOINT"; then
+                logger -t "usb_lib (70-usb-library)" "Finished making $UM_MOUNTPOINT writable by all users"
+            else
+                logger -t "usb_lib (70-usb-library)" "ERROR: Unable to make all of $UM_MOUNTPOINT writable by all users"
+            fi
+        ) 9>"/run/usb_lib-chmod-$(basename "$UM_MOUNTPOINT").lock" </dev/null >/dev/null 2>&1 &
         ;;
 esac
 {% endif %}
