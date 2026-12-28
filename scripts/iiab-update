@@ -88,6 +88,11 @@
                 calibreweb_group=$(id -gn "$calibreweb_user")
             fi
             calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6 || true)
+            calibreweb_stamp=$(systemctl show -p Environment --value calibre-web 2> /dev/null | tr ' ' '\n' | sed -n 's/^YT_DLP_UPDATE_TIMESTAMP_FILE=//p' | tail -n 1)
+            if [[ -z $calibreweb_stamp ]]; then
+                # Older unit: the updater uses its default in the checkout.
+                calibreweb_stamp=$calibreweb_src/scripts/stamp-yt-dlp-update.timer
+            fi
         }
         refresh_calibreweb_account
 
@@ -124,9 +129,8 @@
             run_calibreweb "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
                 || echo "library could not be upgraded"
             # Age the timestamp so yt-dlp-updater runs on the next download.
-            # The service cannot create it in scripts/ under ProtectSystem=strict,
-            # so keep it present and owned by the service's user (the venv owner).
-            local stamp="$calibreweb_src/scripts/stamp-yt-dlp-update.timer"
+            # The role keeps it in the service's state directory.
+            local stamp=$calibreweb_stamp
             if [[ ! -e $stamp ]]; then
                 install -m 0644 /dev/null "$stamp"
             fi
