@@ -553,11 +553,19 @@
 
 - name: Set extra Calibre-Web library folders
   set_fact:
-    calibreweb_extra_library_paths_real: "{{ calibreweb_extra_library_paths | default([]) | map('realpath') | list }}"
+    calibreweb_extra_library_paths_real: >-
+      {{ calibreweb_extra_library_paths | default([]) | map('realpath') | list }}
 
 - name: Set Calibre-Web library folders
   set_fact:
-    calibreweb_library_folders: "{{ ([calibreweb_home | realpath] + calibreweb_db_folders.stdout_lines + calibreweb_extra_library_paths_real) | unique | list }}"
+    calibreweb_library_folders: >-
+      {{
+        (
+          [calibreweb_home | realpath]
+          + calibreweb_db_folders.stdout_lines
+          + calibreweb_extra_library_paths_real
+        ) | unique | list
+      }}
 
 - name: Check which Calibre-Web library folders exist
   stat:
@@ -567,7 +575,13 @@
 
 - name: Set existing Calibre-Web library folders
   set_fact:
-    calibreweb_existing_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}"
+    calibreweb_existing_library_folders: >-
+      {{
+        calibreweb_library_stats.results
+        | selectattr('stat.exists')
+        | map(attribute='item')
+        | list
+      }}
 
 - name: Warn about Calibre-Web library folders that do not exist (e.g. a disk that is not mounted)
   debug:
@@ -582,39 +596,109 @@
 # If an earlier run was interrupted, calibreweb_user may own its top folder already.
 - name: Set library folders to hand over from root to {{ calibreweb_user }}
   set_fact:
-    calibreweb_root_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | selectattr('stat.uid', 'in', [0, calibreweb_uid.stdout | int]) | map(attribute='item') | reject('equalto', content_base | realpath) | select('match', '/[^/]+/.') | list if (appdb.stat.exists and appdb.stat.uid == 0) else [] }}"
+    calibreweb_root_library_folders: >-
+      {{
+        (
+          calibreweb_library_stats.results
+          | selectattr('stat.exists')
+          | selectattr('stat.uid', 'in', [0, calibreweb_uid.stdout | int])
+          | map(attribute='item')
+          | reject('equalto', content_base | realpath)
+          | select('match', '/[^/]+/.')
+          | list
+        )
+        if appdb.stat.exists and appdb.stat.uid == 0
+        else []
+      }}
 
 # Shared library folders are group-owned by iiab_media_group so other media
 # apps (e.g. Upload2USB) can share them.  App data and calibreweb_home stay in
 # calibreweb_group: calibreweb_home holds app.db and its private config.
 - name: Set shared Calibre-Web library ownership paths
   set_fact:
-    calibreweb_media_ownership_paths: "{{ ((calibreweb_root_library_folders + (calibreweb_extra_library_paths_real | intersect(calibreweb_existing_library_folders))) | reject('equalto', calibreweb_home | realpath) | reject('equalto', calibreweb_config | realpath) | unique | list) }}"
+    calibreweb_media_ownership_paths: >-
+      {{
+        (
+          calibreweb_root_library_folders
+          + (
+              calibreweb_extra_library_paths_real
+              | intersect(calibreweb_existing_library_folders)
+            )
+        )
+        | reject('equalto', calibreweb_home | realpath)
+        | reject('equalto', calibreweb_config | realpath)
+        | unique
+        | list
+      }}
 
 # Library folders come before calibreweb_home, which holds app.db: if this is
 # interrupted, app.db still belongs to root and the next run finishes the job.
 - name: Set private Calibre-Web ownership paths
   set_fact:
-    calibreweb_private_ownership_paths: "{{ ([calibreweb_home | realpath] + ([] if calibreweb_config.startswith(calibreweb_home ~ '/') else [calibreweb_config | realpath]) + [calibreweb_state_dir | realpath, calibreweb_cache_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath]) | unique | list }}"
+    calibreweb_private_ownership_paths: >-
+      {{
+        (
+          [calibreweb_home | realpath]
+          + (
+              []
+              if calibreweb_config.startswith(calibreweb_home ~ '/')
+              else [calibreweb_config | realpath]
+            )
+          + [
+              calibreweb_state_dir | realpath,
+              calibreweb_cache_dir | realpath,
+              calibreweb_log_dir | realpath,
+              calibreweb_venv_path | realpath,
+              '/library/downloads/calibre-web' | realpath
+            ]
+        )
+        | unique
+        | list
+      }}
 
 - name: Set Calibre-Web folder ownership paths
   set_fact:
-    calibreweb_ownership_paths: "{{ (calibreweb_media_ownership_paths + calibreweb_private_ownership_paths) | unique | list }}"
+    calibreweb_ownership_paths: >-
+      {{
+        (
+          calibreweb_media_ownership_paths
+          + calibreweb_private_ownership_paths
+        ) | unique | list
+      }}
 
 - name: Set Calibre-Web writable paths
   set_fact:
-    calibreweb_writable_paths: "{{ (calibreweb_ownership_paths + calibreweb_existing_library_folders) | unique | list }}"
+    calibreweb_writable_paths: >-
+      {{
+        (
+          calibreweb_ownership_paths
+          + calibreweb_existing_library_folders
+        ) | unique | list
+      }}
 
 # chown and chmod fail on vfat/exFAT, so skip them there.  Its owner comes from
 # the mount options: a warning below names them if calibreweb_user cannot write.
 # For other disks, try changing the folder's owner once: network or read-only
 # disks may refuse it, while FUSE disks (e.g. mergerfs) may allow it.
 - name: Check which Calibre-Web folders can be chowned
+  vars:
+    calibreweb_owner_group: >-
+      {{
+        iiab_media_group
+        if item in calibreweb_media_ownership_paths
+        else calibreweb_group
+      }}
+    calibreweb_expected_gid: >-
+      {{
+        calibreweb_media_gid
+        if item in calibreweb_media_ownership_paths
+        else calibreweb_gid
+      }}
   environment:
     calibreweb_path: "{{ item }}"
-    calibreweb_owner: "{{ calibreweb_user }}:{{ iiab_media_group if item in calibreweb_media_ownership_paths else calibreweb_group }}"
+    calibreweb_owner: "{{ calibreweb_user }}:{{ calibreweb_owner_group }}"
     calibreweb_uid_expected: "{{ calibreweb_uid.stdout }}"
-    calibreweb_gid_expected: "{{ calibreweb_media_gid if item in calibreweb_media_ownership_paths else calibreweb_gid }}"
+    calibreweb_gid_expected: "{{ calibreweb_expected_gid }}"
   shell: |
     real=$(realpath -e -- "$calibreweb_path") || exit 0
     fs=$(findmnt -n -o FSTYPE -T "$real" | tail -n 1)    # An automounted disk has 2 lines: autofs, then e.g. exfat
@@ -640,7 +724,14 @@
 
 - name: Set chownable Calibre-Web folders
   set_fact:
-    calibreweb_chownable_paths: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list }}"
+    calibreweb_chownable_paths: >-
+      {{
+        calibreweb_ownership_probe.results
+        | map(attribute='stdout')
+        | select('match', '^chown ')
+        | map('regex_replace', '^chown ', '')
+        | list
+      }}
 
 - name: Give {{ calibreweb_user }} ownership of shared Calibre-Web library folders
   file:
@@ -728,7 +819,20 @@
 # Calibre-Web library or writable path is there, even when it is not mounted.
 - name: Decide whether Calibre-Web needs access to /home or /root
   set_fact:
-    calibreweb_protect_home: "{{ 'no' if ((calibreweb_library_folders + calibreweb_writable_paths) | unique | select('match', '^/(home|root)(/|$)') | list | length) > 0 else 'yes' }}"
+    calibreweb_protect_home: >-
+      {{
+        'no'
+        if (
+          (
+            (calibreweb_library_folders + calibreweb_writable_paths)
+            | unique
+            | select('match', '^/(home|root)(/|$)')
+            | list
+            | length
+          ) > 0
+        )
+        else 'yes'
+      }}
 
 - name: Install /etc/systemd/system/calibre-web.service from template
   template:
