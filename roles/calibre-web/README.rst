@@ -116,9 +116,14 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
-Calibre-Web runs as the unprivileged ``calibreweb`` user, so if you later
-change **Location of Calibre Database** to another folder, run the role again
-so the service is allowed to write to it::
+Calibre-Web runs as the unprivileged ``calibreweb`` user. If you later change
+**Location of Calibre Database** to another folder inside ``/library``, make
+``calibreweb`` its owner first (this works without Internet too)::
+
+  sudo chown -R calibreweb: /library/mybooks
+
+For a folder anywhere else, run the role again so the service is allowed to
+write to it. This needs Internet: without it, Calibre-Web stays stopped::
 
   cd /opt/iiab/iiab
   sudo ./runrole --reinstall calibre-web
@@ -130,6 +135,9 @@ the role recursively changes the owner of the folders listed there, so list
 only trusted library folders. A library in another user's home folder should
 be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
 parent folder allows access.
+
+On a USB disk, use a subfolder and not the disk's top folder, e.g.
+``/media/usb0``: IIAB gives that one to ``www-data`` each time it is mounted.
 
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
