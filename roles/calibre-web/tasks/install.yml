@@ -131,6 +131,18 @@
 # Ownership and modes are set together later, so FAT/exFAT folders (whose
 # ownership cannot be changed) are handled as well as symlinked folders.
 
+# calibreweb_config is inside a folder that the service user owns, so the service
+# could swap it for a link, and root would then chown whatever that points to.
+- name: Is {{ calibreweb_config }} a link?
+  stat:
+    path: "{{ calibreweb_config }}"
+  register: calibreweb_config_stat
+
+- name: Stop if {{ calibreweb_config }} is a link
+  fail:
+    msg: "{{ calibreweb_config }} is a link to {{ calibreweb_config_stat.stat.lnk_source }}. If you made it, set calibreweb_config to that folder instead. If not, Calibre-Web may have been tampered with."
+  when: calibreweb_config_stat.stat.islnk | default(false)
+
 - name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, /library/downloads/calibre-web, {{ calibreweb_state_dir }}, {{ calibreweb_cache_dir }}, {{ calibreweb_log_dir }}"
   file:
     state: directory
@@ -508,43 +520,28 @@
   set_fact:
     calibreweb_existing_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | map(attribute='item') | list }}"
 
+# Upgrading from a Calibre-Web that ran as root: only root could write app.db
+# until now, so its library folder can be trusted this once, if root owns it.
+- name: Set library folders to hand over from root to {{ calibreweb_user }}
+  set_fact:
+    calibreweb_root_library_folders: "{{ calibreweb_library_stats.results | selectattr('stat.exists') | selectattr('stat.uid', 'equalto', 0) | map(attribute='item') | reject('equalto', content_base | realpath) | list if (appdb.stat.exists and appdb.stat.uid == 0) else [] }}"
+
 - name: Set Calibre-Web folder ownership paths
   set_fact:
-    calibreweb_ownership_paths: "{{ (([calibreweb_home | realpath, calibreweb_config | realpath, calibreweb_state_dir | realpath, calibreweb_cache_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + (calibreweb_extra_library_paths_real | intersect(calibreweb_existing_library_folders))) | unique | list) }}"
+    calibreweb_ownership_paths: "{{ (([calibreweb_home | realpath, calibreweb_config | realpath, calibreweb_state_dir | realpath, calibreweb_cache_dir | realpath, calibreweb_log_dir | realpath, calibreweb_venv_path | realpath, '/library/downloads/calibre-web' | realpath] + calibreweb_root_library_folders + (calibreweb_extra_library_paths_real | intersect(calibreweb_existing_library_folders))) | unique | list) }}"
 
 - name: Set Calibre-Web writable paths
   set_fact:
     calibreweb_writable_paths: "{{ (calibreweb_ownership_paths + calibreweb_existing_library_folders) | unique | list }}"
 
-- name: Install udisks2 udev rule for Calibre-Web FAT/exFAT/NTFS mounts
-  template:
-    src: calibre-web-udisks2.rules.j2
-    dest: /etc/udev/rules.d/99-calibre-web-udisks2.rules
-    owner: root
-    group: root
-    mode: "0644"
-  register: calibreweb_udev_rule
-  when:
-    - calibreweb_user != 'root'
-    - not is_proot
-
-- name: Reload udev rules and refresh block filesystem properties
-  shell: |
-    udevadm control --reload 2>/dev/null || udevadm control --reload-rules
-    udevadm trigger --action=change --subsystem-match=block --property-match=ID_FS_USAGE=filesystem
-  args:
-    executable: /bin/bash
-  changed_when: true
-  when: calibreweb_udev_rule.changed | default(false)
-
-# chown and chmod fail on vfat/exFAT.  Skip them there; mounted FAT-like
-# filesystems get uid/gid/umask options below so calibreweb_user can write.
+# chown and chmod fail on vfat/exFAT, so skip them there.  Its owner comes from
+# the mount options: a warning below names them if calibreweb_user cannot write.
 - name: Check filesystem type of Calibre-Web folders
   environment:
     calibreweb_path: "{{ item }}"
   shell: |
     real=$(realpath -e -- "$calibreweb_path")
-    fs=$(stat -f -c %T -- "$real")
+    fs=$(findmnt -n -o FSTYPE -T "$real")
     case "$fs" in
       vfat|msdos|exfat|ntfs|ntfs3|fuseblk|fuse*) echo "skip $real" ;;
       *) echo "chown $real" ;;
@@ -554,27 +551,6 @@
   loop: "{{ calibreweb_ownership_paths }}"
   register: calibreweb_ownership_probe
   changed_when: false
-
-- name: Configure FAT/exFAT/NTFS mount options for {{ calibreweb_user }}
-  script: >-
-    calibreweb-fat-mounts.py
-    --user {{ calibreweb_user | quote }}
-    --uid {{ calibreweb_uid.stdout | quote }}
-    --gid {{ calibreweb_gid | quote }}
-    --umask {{ calibreweb_fat_umask | quote }}
-    --fstab /etc/fstab
-    --usbmount-conf /etc/usbmount/usbmount.conf
-  environment:
-    CALIBREWEB_PATHS: "{{ calibreweb_writable_paths | to_json }}"
-  register: calibreweb_fat_mounts
-  changed_when: ((calibreweb_fat_mounts.stdout | default('{}') | from_json).changed | default([])) | length > 0
-  when: calibreweb_user != 'root'
-
-- name: Warn if FAT/exFAT/NTFS mount options could not be applied
-  debug:
-    msg: "WARNING: {{ item }}"
-  loop: "{{ (calibreweb_fat_mounts.stdout | default('{}') | from_json).warnings | default([]) }}"
-  when: calibreweb_fat_mounts is not skipped
 
 - name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
   file:
@@ -628,11 +604,13 @@
   debug:
     msg: >-
       WARNING: {{ item.stdout | trim }}. Calibre-Web may not be able to upload
-      or download until this is fixed. For FAT/exFAT/NTFS, set
-      uid={{ calibreweb_uid.stdout }}, gid={{ calibreweb_gid }} and
-      umask={{ calibreweb_fat_umask }} in its mount options or in
-      /etc/usbmount/usbmount.conf. For an external library outside
-      {{ calibreweb_home }}, add it to calibreweb_extra_library_paths.
+      or download until this is fixed. On a FAT, exFAT or NTFS disk, add
+      uid={{ calibreweb_uid.stdout }},gid={{ calibreweb_gid }} (and a umask
+      that lets its owner write, e.g. 0022) to its mount options (e.g. in
+      /etc/fstab), then unmount and mount it again. For a library outside
+      {{ calibreweb_home }}, add it to calibreweb_extra_library_paths. In
+      /home, {{ calibreweb_user }} also needs permission to enter each parent
+      folder, so move the library to /library instead.
   loop: "{{ calibreweb_write_check.results | default([]) }}"
   when: item.rc | default(0) != 0
 
