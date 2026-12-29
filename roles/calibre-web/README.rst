@@ -181,8 +181,8 @@ Run those systemd commands
 `as root <https://unix.stackexchange.com/questions/3063/how-do-i-run-a-command-as-the-system-administrator-root>`_.
 
 Calibre-Web's key and certificate settings, and ports below 1024, need root
-access that the ``calibreweb`` user does not have. Use NGINX for HTTPS (as
-IIAB does by default), or configure those in NGINX instead.
+access that the ``calibreweb`` user does not have. Configure those in NGINX
+instead (IIAB's NGINX serves plain HTTP on port 80 by default).
 
 ``lb``, ``yt-dlp`` and ``deno`` run code from Calibre-Web's virtual environment, which
 the service user can change, so avoid running them with ``sudo``. Run them as
