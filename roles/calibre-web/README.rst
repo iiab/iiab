@@ -29,6 +29,10 @@ collections — to help students build the best local community library!
 **also lets you add YouTube and Vimeo videos (and local videos, e.g. from
 teachers' phones) to expand your indigenous/local/family learning library!**
 
+In this document, a **library** means a Calibre-Web library folder containing
+``metadata.db`` and its books or videos. It does not mean IIAB's main
+``/library`` filesystem or the device used to boot IIAB.
+
 .. image:: https://www.yankodesign.com/images/design_news/2019/05/221758/luo_beetle_library_8.jpg
 
 🍒 GURU TIPS 🍒
@@ -237,10 +241,14 @@ introduced in July 2024.
 But first: back up your content **and** configuration settings, as outlined
 above!
 
-If your library is on a USB stick or drive, ``iiab-update`` also reruns the
-``usb_lib`` role when it is installed, to bring the USB mount fixes to existing
-boxes.  Calibre-Web's role installs the hook that restarts Calibre-Web whenever
-that drive is plugged in again.
+During a normal ``iiab-update``, the ``usb_lib`` role is rerun whenever it is
+installed, whether or not a Calibre-Web library is stored on removable USB
+storage. This brings USB mount fixes to existing boxes, including a
+Calibre-Web library in a subfolder such as ``/media/usb0/calibreweb``. It is
+independent of where IIAB's main ``/library`` filesystem is stored or which
+device boots IIAB. Calibre-Web's role installs the hook that restarts
+Calibre-Web whenever the USB drive containing one of its library folders is
+plugged in again.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your
