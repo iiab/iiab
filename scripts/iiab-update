@@ -93,7 +93,12 @@
         calibreweb_venv=$(read_calibreweb_env CALIBREWEB_VENV_PATH)
         calibreweb_venv=${calibreweb_venv:-$calibreweb_src/.venv}
         calibreweb_config=$(read_calibreweb_env CALIBREWEB_CONFIG)
-        calibreweb_config=${calibreweb_config:-/library/calibre-web/config}
+        if [[ -z $calibreweb_config ]]; then
+            # Older installations lack /etc/default/calibre-web. Their app.db is
+            # in calibreweb_home, which iiab.ini records.
+            calibreweb_config=$(sed -n '/^\[calibre-web\]/,/^\[/s/^calibreweb_home *= *//p' /etc/iiab/iiab.ini 2> /dev/null | tail -n 1)
+            calibreweb_config=${calibreweb_config:-/library/calibre-web}/config
+        fi
         calibreweb_settings_database=$(read_calibreweb_env CALIBREWEB_SETTINGS_DATABASE)
         calibreweb_settings_database=${calibreweb_settings_database:-app.db}
         # Fail before runrole --reinstall calibre-web stops the service or
@@ -102,7 +107,10 @@
         calibreweb_preflight_library() {
             local db=$1
             [[ -f $db ]] || return 0
-            python3 - "$db" <<'PY'
+            # Ansible's Python always has PyYAML; the system's may not.
+            local python=/usr/local/ansible/bin/python3
+            [[ -x $python ]] || python=python3
+            "$python" - "$db" <<'PY'
 import configparser, os, sqlite3, subprocess, sys
 
 db_path = sys.argv[1]
@@ -140,11 +148,23 @@ if not isinstance(home, str) or "{{" in home or "{%" in home:
         print(f"WARNING: Could not read /etc/iiab/iiab.ini: {exc}", file=sys.stderr)
 if home:
     configured.append(home)
-extra = local_vars.get("calibreweb_extra_library_paths")
-if isinstance(extra, list):
-    configured.extend(path for path in extra if isinstance(path, str))
 
 protected = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev")
+extra = local_vars.get("calibreweb_extra_library_paths", [])
+if isinstance(extra, list):
+    configured.extend(path for path in extra if isinstance(path, str))
+# The role refuses these too, but only after runrole has removed its install
+# state, so later runs of iiab-update would skip Calibre-Web.
+if "{{" not in str(extra) and (not isinstance(extra, list) or any(
+        not str(path).startswith("/") or os.path.realpath(str(path)).count("/") < 2
+        or os.path.realpath(str(path)).startswith(tuple(p + "/" for p in protected))
+        for path in extra)):
+    print("""ERROR: calibreweb_extra_library_paths in /etc/iiab/local_vars.yml must be a list of library folders (not system folders), for example:
+  calibreweb_extra_library_paths: ['/media/usb0/books']
+Correct it, then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+    sys.exit(1)
+
 for path in [*(row or ()), *configured]:
     if not path or not os.path.isabs(path):
         continue
@@ -155,6 +175,8 @@ for path in [*(row or ()), *configured]:
         continue
     if not os.path.exists(real):
         continue
+    move_home = """
+Then stop Calibre-Web, move its config folder there too, and set calibreweb_home to that folder in /etc/iiab/local_vars.yml.""" if path == home else ""
     markers = (
         os.path.join(real, "etc/shadow"),
         os.path.join(real, "@", "etc/shadow"),
@@ -166,8 +188,8 @@ for path in [*(row or ()), *configured]:
     if any(os.path.exists(p) for p in markers):
         print(f"""ERROR: Calibre-Web library {real} appears to be an OS or IIAB root (etc/shadow, timeshift/snapshots, www/html/upload2usb, or library/www/html/upload2usb).
 Move the library into a safe subfolder such as /library/calibre-web or /media/usb0/calibreweb.
-Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).
-Add external folders to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list.
+Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).{move_home}
+Add external folders to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, replacing {real} if listed.
 Then rerun sudo iiab-update.
 Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
         sys.exit(1)
@@ -181,8 +203,8 @@ Calibre-Web was not stopped and its install state was not changed.""", file=sys.
     if mountpoint == real and real.startswith("/media/"):
         print(f"""ERROR: Calibre-Web library {real} is the root of a USB mount.
 Move the library (metadata.db and its book folders) into a subfolder such as {real}/calibreweb.
-Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).
-Add it to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, for example:
+Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).{move_home}
+Add it to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, replacing {real} if listed, for example:
   calibreweb_extra_library_paths: ['{real}/calibreweb']
 Then rerun sudo iiab-update.
 Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
