@@ -581,6 +581,31 @@
       calibreweb_extra_library_paths, and run this role again.
   loop: "{{ calibreweb_library_folders | difference(calibreweb_existing_library_folders) }}"
 
+# A library at the root of a USB mount exposes the whole drive to
+# ReadWritePaths.  An OS or IIAB root must not be used as a library either.
+- name: Check that Calibre-Web library folders are not OS or USB mount roots
+  environment:
+    calibreweb_dir: "{{ item }}"
+  shell: |
+    set -eu
+    if [ -e "$calibreweb_dir/etc/shadow" ] || [ -e "$calibreweb_dir/www/html/upload2usb" ]; then
+        echo "$calibreweb_dir looks like an OS or IIAB root (etc/shadow or www/html/upload2usb); use a subfolder such as $calibreweb_dir/calibreweb"
+        exit 1
+    fi
+    mountpoint=$(findmnt -n -o TARGET -T "$calibreweb_dir" | tail -n 1)
+    if [ "$mountpoint" = "$calibreweb_dir" ]; then
+        case "$calibreweb_dir" in
+            /media/*)
+                echo "$calibreweb_dir is the root of a USB mount; use a subfolder such as $calibreweb_dir/calibreweb"
+                exit 1
+                ;;
+        esac
+    fi
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_existing_library_folders }}"
+  changed_when: false
+
 # Library ownership comes from calibreweb_home and the trusted
 # calibreweb_extra_library_paths Ansible variable. Paths from app.db remain
 # available for service access but are never recursively chowned as root.
