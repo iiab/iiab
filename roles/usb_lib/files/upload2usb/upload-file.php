@@ -47,8 +47,9 @@ if ($upload_ok == 0) {
   if (move_uploaded_file($_FILES["uploaded_file"]["tmp_name"], $target_file)) {
     // On the same filesystem, move_uploaded_file() keeps PHP's 0600 temporary
     // file mode.  Set the mode explicitly so the uploaded file stays writable
-    // when the drive is moved to another system.
-    if (!chmod($target_file, 0666)) {
+    // when the drive is moved to another system.  FAT/exFAT/NTFS do not allow
+    // chmod, but their mount options already make the file writable.
+    if (!@chmod($target_file, 0666) && (fileperms($target_file) & 0666) != 0666) {
         error_log("UPLOAD2USB: unable to set mode on $target_file");
     }
     $upload_msg = "&#x1F60A; &#x2705; Your file <span style=\"font-weight:bold; font-style:italic;\">". htmlspecialchars( $uploaded_filename ). "</span> was successfully uploaded!";
