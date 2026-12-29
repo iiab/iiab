@@ -184,6 +184,11 @@ rest recursively in the background), and Calibre-Web creates world-writable
 media files, so the drive stays usable on another system once the background
 update finishes.
 
+Before unmounting a drive that holds a Calibre-Web library, run
+``sudo systemctl stop calibre-web``. Otherwise ``umount`` appears to succeed, but
+the drive stays mounted inside Calibre-Web's sandbox. Once the drive is mounted
+again, run ``sudo systemctl start calibre-web``.
+
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
 its
