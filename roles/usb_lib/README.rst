@@ -23,13 +23,14 @@ Technical Details:
   ``iiab-update`` replaces that file, so keep a copy of any changes you make
   to it.
 
-* If your IIAB was built on a Graphical Desktop OS (instead of a headless OS, like Raspberry Pi OS Lite), USB sticks could otherwise be mounted twice, once by usbmount and once by the desktop. The role's udev rule sets ``UDISKS_AUTO=0`` so udisks2 (formerly storaged) and desktops using it do not auto-mount USB filesystems. If your desktop still auto-mounts USB sticks, disable its automount function in order to use the "Upload to USB" functionality, which allows students to upload their work to your USB stick. (`Issue #4066 <https://github.com/iiab/iiab/issues/4066>`_)
+* If your IIAB was built on a Graphical Desktop OS (instead of a headless OS, like Raspberry Pi OS Lite), USB sticks could otherwise be mounted twice, once by usbmount and once by the desktop. The role's udev rule sets ``UDISKS_AUTO=0`` so udisks2 (formerly storaged) and desktops using it do not auto-mount USB filesystems. If your desktop still auto-mounts USB sticks, disable its automount function in order to use the "Upload to USB" functionality, which allows students to upload their work to your USB stick. (A stick that something else has already mounted is skipped by usbmount, so http://box/usb would not show it either.) (`Issue #4066 <https://github.com/iiab/iiab/issues/4066>`_)
 
-  * As of August 2025, these Graphical Desktop OS's double mount USB sticks after IIAB is installed: Ubuntu 24.04, Ubuntu 25.10, Debian 13, Linux Mint 22.2, and Raspberry Pi OS Bookworm. Conversely, Raspberry Pi OS Trixie (with desktop) **TRIES** to avoid double mounting USB sticks.
+  * Before that rule was added, these Graphical Desktop OS's double mounted USB sticks after IIAB was installed (as of August 2025): Ubuntu 24.04, Ubuntu 25.10, Debian 13, Linux Mint 22.2, and Raspberry Pi OS Bookworm. Conversely, Raspberry Pi OS Trixie (with desktop) **TRIES** to avoid double mounting USB sticks.
   * EXAMPLE: To disable Desktop automount within Ubuntu 24.04, 25.10 or Debian 13, install dconf-editor with ``apt install dconf-editor``. Open up dconf-editor from the OS's Applications menu. In the dconf-editor window, navigate through the folders: org → gnome → desktop → media-handling. Set ``automount`` and ``automount-open`` to false. In Linux Mint 22.2, navigate to ``cinnamon`` instead of ``gnome``. 
 
     * **WARNING:** Using dconf-editor that was opened from the command line may not work. In at least Linux Mint, there are `known syncing issues <https://github.com/iiab/iiab/issues/4066#issuecomment-3238784694>`_ between the application opened by the command line and the one opened by the Applications menu.
   * EXAMPLE: To disable Desktop automount within "Raspberry Pi OS Bookworm (with graphical desktop)", go to File Manager (pcmanfm) → Edit → Preferences → Volume Management, and uncheck "Mount removable media automatically when they are inserted".
+  * EXAMPLE: XFCE (e.g. Xubuntu) ignores ``UDISKS_AUTO=0``, but waits a few seconds, so usbmount normally gets there first.  To disable its automount anyway, go to Settings → Removable Drives and Media, and uncheck "Mount removable drives when hot-plugged".
 
 * For USB drives that will be moved between systems, prefer exFAT, FAT32, or
   NTFS. These filesystems do not store Unix ownership, and when
@@ -42,13 +43,13 @@ Technical Details:
   they hold copies of system files.) Keep private files on a different drive, or
   set ``usb_lib_writable_sticks: False`` before installing.
 * IIAB does not mount, share, or modify a disk already configured in
-  ``/etc/fstab`` (the system mounts and manages it itself, for example a USB
-  drive holding ``/home``). IIAB refuses disks whose root contains ``etc/shadow``
-  (another Linux system, including btrfs subvolumes ``@`` and ``@rootfs``),
-  ``www/html/upload2usb`` (an IIAB ``/library`` disk), or
-  ``library/www/html/upload2usb`` (a whole IIAB filesystem layout). This
-  prevents IIAB from making system or IIAB files world-writable or exposing
-  them at http://box/usb.
+  ``/etc/fstab``; the system mounts and manages it itself (for example, a USB
+  drive holding ``/home``). IIAB mounts, but does not share or modify, disks
+  whose root contains ``etc/shadow`` (another Linux system, including btrfs
+  subvolumes ``@`` and ``@rootfs``), ``www/html/upload2usb`` (an IIAB
+  ``/library`` disk), or ``library/www/html/upload2usb`` (a whole IIAB
+  filesystem layout). This prevents IIAB from making system or IIAB files
+  world-writable or exposing them at http://box/usb.
 * IIAB generally mounts USB sticks and drives read-write, allowing root to
   read and write them. In March 2021 (`PR #2715 <https://github.com/iiab/iiab/pull/2715>`_),
   Kolibri exports were enabled by giving non-root users read and write access
