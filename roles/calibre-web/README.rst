@@ -120,6 +120,12 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
+Calibre-Web's metadata and configuration folder is fixed at
+``{{ content_base }}/calibre-web`` (``/library/calibre-web`` by default), so
+``calibreweb_home`` and ``calibreweb_config`` are not ``local_vars.yml``
+settings. To serve books from another folder, select it in Calibre-Web and add
+it to ``calibreweb_extra_library_paths`` if needed.
+
 Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
 Android), pdsm starts it as ``root`` instead because PRoot has no systemd
 sandbox. If you later change **Location of Calibre Database** to another folder
@@ -249,6 +255,11 @@ introduced in July 2024.
 
 But first: back up your content **and** configuration settings, as outlined
 above!
+
+If an older ``/etc/iiab/local_vars.yml`` sets ``calibreweb_home`` or
+``calibreweb_config`` to another path, the role stops before changing
+anything. Move that folder to ``{{ content_base }}/calibre-web`` and remove
+those settings before running the role again.
 
 During a normal ``iiab-update``, IIAB reruns the ``usb_lib`` role whenever it
 is installed, whether or not a Calibre-Web library is stored on removable USB

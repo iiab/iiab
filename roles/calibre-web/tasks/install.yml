@@ -344,7 +344,7 @@
 
 - name: Stop if {{ calibreweb_config }} is a link
   fail:
-    msg: "{{ calibreweb_config }} is a link to {{ calibreweb_config_stat.stat.lnk_source }}. If you made it, set calibreweb_config to that folder instead. If not, Calibre-Web may have been tampered with."
+    msg: "{{ calibreweb_config }} is a link to {{ calibreweb_config_stat.stat.lnk_source }}. If you made it, move that folder to {{ calibreweb_config }} and remove the link. If not, Calibre-Web may have been tampered with."
   when: calibreweb_config_stat.stat.islnk | default(false)
 
 - name: Create {{ calibreweb_gs_wrapper_dir }} for the Ghostscript wrapper
@@ -623,18 +623,6 @@
       - "{{ calibreweb_venv_path | realpath }}"
       - "{{ '/library/downloads/calibre-web' | realpath }}"
 
-# If config is inside calibreweb_home, its owner comes from the recursive
-# change there. Never resolve it as root later: the service user could have
-# swapped it for a link to another folder.
-- name: Set Calibre-Web config ownership paths
-  set_fact:
-    calibreweb_config_ownership_paths: >-
-      {{
-        []
-        if calibreweb_config.startswith(calibreweb_home ~ '/')
-        else [calibreweb_config | realpath]
-      }}
-
 - name: Set existing trusted Calibre-Web library ownership paths
   set_fact:
     calibreweb_extra_ownership_paths: >-
@@ -649,7 +637,6 @@
       {{
         (
           calibreweb_ownership_base_paths
-          + calibreweb_config_ownership_paths
           + calibreweb_extra_ownership_paths
         ) | unique | list
       }}
@@ -733,13 +720,7 @@
     group: "{{ calibreweb_group }}"
     mode: "0750"
     follow: false
-  when: >-
-    (
-      (calibreweb_home | realpath)
-      if calibreweb_config.startswith(calibreweb_home ~ '/')
-      else (calibreweb_config | realpath)
-    )
-    in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+  when: (calibreweb_home | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
 
 - name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
   environment:
