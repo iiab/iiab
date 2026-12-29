@@ -150,9 +150,9 @@ On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
 ``/media/usb0/books``) to keep Calibre-Web's files separate from Upload2USB's
 ``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
 error if the library is at the root of a USB mount, or if it contains an OS or
-IIAB root (``etc/shadow`` or ``www/html/upload2usb``); move the library into a
-subfolder such as ``/media/usb0/calibreweb`` and select that folder in
-Calibre-Web. For a
+IIAB root (``etc/shadow``, ``www/html/upload2usb`` or
+``library/www/html/upload2usb``); move the library into a subfolder such as
+``/media/usb0/calibreweb`` and select that folder in Calibre-Web. For a
 drive that will be moved between systems, prefer exFAT, FAT32 or NTFS: IIAB
 mounts them with ``umask=0000``, so any local user can read and write without
 ownership stored on the drive. With ``usb_lib_writable_sticks`` enabled, native
