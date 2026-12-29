@@ -151,9 +151,10 @@ On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
 ``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
 error if the library is at the root of a USB mount, or if it contains an OS or
 IIAB root (``etc/shadow``, ``www/html/upload2usb`` or
-``library/www/html/upload2usb``). ``iiab-update`` then stops too, so it is best
-to move such a library before upgrading. If Calibre-Web was already stopped by
-this error, move the library (``metadata.db`` and its book folders) into a
+``library/www/html/upload2usb``). ``iiab-update`` checks this first, and stops
+with instructions while Calibre-Web keeps running: follow those, then run
+``sudo iiab-update`` again. If you ran the role yourself, and this error stopped
+Calibre-Web, move the library (``metadata.db`` and its book folders) into a
 subfolder such as ``/media/usb0/calibreweb``, start it with
 ``sudo systemctl start calibre-web``, and select that folder in Calibre-Web.
 Then add it to ``calibreweb_extra_library_paths`` in
