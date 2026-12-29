@@ -120,66 +120,15 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
-Calibre-Web's metadata and configuration folder is fixed at
+Calibre-Web's library, metadata and configuration folder is fixed at
 ``{{ content_base }}/calibre-web`` (``/library/calibre-web`` by default), so
-``calibreweb_home`` and ``calibreweb_config`` are not ``local_vars.yml``
-settings. To serve books from another folder, select it in Calibre-Web and add
-it to ``calibreweb_extra_library_paths`` if needed.
+``calibreweb_home``, ``calibreweb_config`` and Calibre-Web's **Location of
+Calibre Database** cannot be changed.
 
 Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
 Android), pdsm starts it as ``root`` instead because PRoot has no systemd
-sandbox. If you later change **Location of Calibre Database** to another folder
-inside ``/library``, make ``calibreweb`` its owner first (this works without
-Internet too)::
-
-  sudo chown -R calibreweb: /library/mybooks
-
-For a folder elsewhere, run the role again so the service is allowed to write
-to it. This requires an Internet connection; without one, Calibre-Web stays
-stopped::
-
-  cd /opt/iiab/iiab
-  sudo ./runrole --reinstall calibre-web
-
-If the new folder is not already owned by ``calibreweb``, add it to
-``calibreweb_extra_library_paths`` in ``/etc/iiab/local_vars.yml`` first,
-as a list, e.g. ``calibreweb_extra_library_paths: ['/media/usb0/books']`` —
-the role recursively changes the owner of the folders listed there, so list
-only trusted library folders. A library in another user's home folder should
-be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
-parent folder allows access.
-
-When upgrading from an older Calibre-Web that ran as root, a library folder
-other than ``/library/calibre-web`` that is still owned by root is not taken
-over automatically: the role does not recursively change ownership of paths
-selected in Calibre-Web. If uploads to it fail (e.g.
-``attempt to write a readonly database``), either change its ownership to
-``calibreweb`` or add it to
-``calibreweb_extra_library_paths`` and run the role again. The default library
-``/library/calibre-web`` is updated automatically.
-
-On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
-``/media/usb0/books``) to keep Calibre-Web's files separate from Upload2USB's
-``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
-error if the library is at the root of a USB mount, or if it contains an OS or
-IIAB root (``etc/shadow``, ``timeshift/snapshots``, ``www/html/upload2usb`` or
-``library/www/html/upload2usb``). ``iiab-update`` performs this check first and
-stops with instructions while Calibre-Web continues running. Follow those
-instructions, then run ``sudo iiab-update`` again. If you ran the role yourself
-and this error stopped Calibre-Web, move the library (``metadata.db`` and its
-book folders) into a
-subfolder such as ``/media/usb0/calibreweb``, start it with
-``sudo systemctl start calibre-web``, and select that folder in Calibre-Web.
-Then add it to ``calibreweb_extra_library_paths`` in
-``/etc/iiab/local_vars.yml``::
-
-  calibreweb_extra_library_paths: ['/media/usb0/calibreweb']
-
-and run ``./runrole calibre-web`` from ``/opt/iiab/iiab`` without
-``--reinstall``. The role gives
-``calibreweb`` ownership of the folders listed there, so no separate ``chown``
-is needed. On FAT, exFAT, or NTFS, it skips ownership changes; mount options
-determine access.
+sandbox. On a FAT, exFAT, or NTFS filesystem, ownership cannot be changed; set
+mount options such as ``uid=`` and ``gid=`` so ``calibreweb`` can write.
 
 For a drive that will be moved between systems, prefer exFAT, FAT32, or NTFS:
 IIAB mounts them with ``umask=0000``, so any local user can read and write
@@ -261,14 +210,17 @@ If an older ``/etc/iiab/local_vars.yml`` sets ``calibreweb_home`` or
 anything. Move that folder to ``{{ content_base }}/calibre-web`` and remove
 those settings before running the role again.
 
+If an older installation selected another Calibre-Web library folder in the
+web interface (stored in ``app.db``), move its ``metadata.db`` and book
+folders to ``{{ content_base }}/calibre-web`` before upgrading. The role now
+points ``app.db`` at that fixed folder and turns off split book folders.
+
 During a normal ``iiab-update``, IIAB reruns the ``usb_lib`` role whenever it
 is installed, whether or not a Calibre-Web library is stored on removable USB
-storage. This brings USB mount fixes to existing boxes, including a
-Calibre-Web library in a subfolder such as ``/media/usb0/calibreweb``. It is
-independent of where IIAB's main ``/library`` filesystem is stored or which
-device boots IIAB. Calibre-Web's role installs the hook that restarts
-Calibre-Web whenever the USB drive containing one of its library folders is
-plugged in again.
+storage. This brings USB mount fixes to existing boxes. It is independent of
+where IIAB's main ``/library`` filesystem is stored or which device boots IIAB.
+Calibre-Web's role installs the hook that restarts Calibre-Web whenever the USB
+drive containing its library is plugged in again.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your

@@ -23,21 +23,6 @@
   register: df1
 
 
-# A plain string would be iterated one character at a time, and "/" would grant
-# access to the entire system.
-- name: Assert that calibreweb_extra_library_paths is a list of full paths under a top-level folder
-  assert:
-    that:
-      - calibreweb_extra_library_paths is not string
-      - calibreweb_extra_library_paths is not mapping
-      - calibreweb_extra_library_paths is iterable
-      - calibreweb_extra_library_paths | map('string') | map('realpath') | reject('match', '/[^/]+/.') | list | length == 0
-      - calibreweb_extra_library_paths | map('string') | reject('match', '/') | list | length == 0
-      - calibreweb_extra_library_paths | map('string') | map('realpath') | select('match', '^/(etc|usr|bin|sbin|lib|lib64|boot|proc|sys|dev)(/|$)') | list | length == 0
-    fail_msg: "calibreweb_extra_library_paths must be a list of library folders (not system folders), for example ['/media/usb0/books'], in /etc/iiab/local_vars.yml"
-    quiet: yes
-
-
 - name: Stop 'calibre-web' systemd service for safety (RED ERROR CAN BE IGNORED!)
   systemd:
     name: calibre-web
@@ -445,38 +430,40 @@
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
   when: not appdb.stat.exists
 
-# The shipped app.db sets config_calibre_dir=/library/calibre-web. Point it at
-# calibreweb_home so Calibre-Web serves books from the configured location.
-# The log rotates inside calibreweb_log_dir, which the service user owns.
-- name: Set config_calibre_dir and config_logfile in newly provisioned app.db
-  command:
-    argv:
-      - python3
-      - -c
-      - "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('UPDATE settings SET config_calibre_dir = ?, config_logfile = ?', (sys.argv[2], sys.argv[3])); c.commit()"
-      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-      - "{{ calibreweb_home }}"
-      - "{{ calibreweb_log }}"
-  when: not appdb.stat.exists
-
-- name: Point config_logfile in an existing app.db at the managed logfile {{ calibreweb_log }}
+# The shipped app.db sets config_calibre_dir=/library/calibre-web. Keep every
+# app.db pointed at the fixed calibreweb_home library, not a folder previously
+# chosen in Calibre-Web, and keep split book files inside it. The log rotates
+# inside calibreweb_log_dir, which the service user owns.
+- name: Point config_calibre_dir, config_logfile and split settings in app.db at fixed locations
   command:
     argv:
       - python3
       - -c
       - |
         import sqlite3, sys
-        c = sqlite3.connect(sys.argv[1])
-        old = c.execute("SELECT config_logfile FROM settings LIMIT 1").fetchone()
-        if old and old[0] and old[0] != sys.argv[2]:
-            c.execute("UPDATE settings SET config_logfile = ?", (sys.argv[2],))
+        db, library, logfile = sys.argv[1:]
+        c = sqlite3.connect(db)
+        old = c.execute("SELECT config_calibre_dir, config_logfile, config_calibre_split, config_calibre_split_dir FROM settings LIMIT 1").fetchone()
+        if not old:
+            sys.exit(0)
+        changed = []
+        if old[0] != library:
+            c.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+            changed.append(old[0] or "")
+        if old[1] and old[1] != logfile:
+            c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
+            changed.append(old[1])
+        if old[2] or old[3]:
+            c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
+            changed.append("split")
+        if changed:
             c.commit()
-            print(old[0])
+            print("\n".join(changed))
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+      - "{{ calibreweb_home }}"
       - "{{ calibreweb_log }}"
-  register: calibreweb_logfile_migrated
-  changed_when: calibreweb_logfile_migrated.stdout | length > 0
-  when: appdb.stat.exists
+  register: calibreweb_appdb_updated
+  changed_when: calibreweb_appdb_updated.stdout | length > 0
 
 # CALIBRE_DBPATH places gdrive.db, settings.yaml, the Google credentials, and
 # Gmail's gmail.json in calibreweb_config. Move files that an existing
@@ -498,158 +485,17 @@
   register: calibreweb_extra_files_moved
   changed_when: calibreweb_extra_files_moved.stdout | length > 0
 
-# An admin can point Calibre-Web at a library folder other than calibreweb_home.
-# Give the service access to that folder too (and to its split-books folder).
-# The app.db file belongs to the service user, so its paths are used only for
-# access and are validated. Recursive ownership changes use only the Ansible
-# configuration below, not paths that the application can change.
-- name: Read library folders from {{ calibreweb_config }}/{{ calibreweb_settings_database }}
-  command:
-    argv:
-      - python3
-      - -c
-      - |
-        import os, sqlite3, sys
-        protected = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev")
-        db = sqlite3.connect(sys.argv[1])
-        columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
-        fields = ["config_calibre_dir"]
-        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
-            fields.append("CASE WHEN config_calibre_split THEN config_calibre_split_dir END")
-        row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
-        for path in row or ():
-            if not path:
-                continue
-            if not os.path.isabs(path):
-                print("Ignoring non-absolute library path from app.db: %r" % (path,), file=sys.stderr)
-                continue
-            real = os.path.realpath(path)
-            if any(ord(ch) < 32 or ord(ch) == 127 for ch in real):
-                print("Ignoring library path containing control characters from app.db: %r" % (real,), file=sys.stderr)
-                continue
-            if real == "/" or any(real == p or real.startswith(p + "/") for p in protected):
-                print("Ignoring protected library path from app.db: %s" % real, file=sys.stderr)
-                continue
-            print(real)
-      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-  register: calibreweb_db_folders
-  changed_when: false
-
-- name: Warn about unusable library paths in app.db
-  debug:
-    msg: "WARNING: {{ item }}"
-  loop: "{{ calibreweb_db_folders.stderr_lines | default([]) }}"
-
-- name: Set extra Calibre-Web library folders
+# Calibre-Web's library, config, state, cache, log, downloads and venv are all
+# fixed paths.
+- name: Set Calibre-Web ownership paths
   set_fact:
-    calibreweb_extra_library_paths_real: >-
-      {{ calibreweb_extra_library_paths | default([]) | map('realpath') | list }}
-
-- name: Set Calibre-Web library folders
-  set_fact:
-    calibreweb_library_folders: >-
-      {{
-        (
-          [calibreweb_home | realpath]
-          + calibreweb_db_folders.stdout_lines
-          + calibreweb_extra_library_paths_real
-        ) | unique | list
-      }}
-
-- name: Check which Calibre-Web library folders exist
-  stat:
-    path: "{{ item }}"
-  loop: "{{ calibreweb_library_folders }}"
-  register: calibreweb_library_stats
-
-- name: Set existing Calibre-Web library folders
-  set_fact:
-    calibreweb_existing_library_folders: >-
-      {{
-        calibreweb_library_stats.results
-        | selectattr('stat.exists')
-        | map(attribute='item')
-        | list
-      }}
-
-- name: Warn about Calibre-Web library folders that do not exist (e.g. a disk that is not mounted)
-  debug:
-    msg: >-
-      WARNING: Calibre-Web library folder {{ item }} does not exist, so its
-      ownership was not changed. If the folder is on a disk, mount it, add the
-      folder to calibreweb_extra_library_paths, and run this role again.
-  loop: "{{ calibreweb_library_folders | difference(calibreweb_existing_library_folders) }}"
-
-# A library at the root of a USB mount exposes the whole drive to
-# ReadWritePaths. An OS or IIAB root must not be used as a library either.
-- name: Check that Calibre-Web library folders are not OS or USB mount roots
-  environment:
-    calibreweb_dir: "{{ item }}"
-  shell: |
-    set -eu
-    if [ -e "$calibreweb_dir/etc/shadow" ] ||
-       [ -e "$calibreweb_dir/@/etc/shadow" ] ||
-       [ -e "$calibreweb_dir/@rootfs/etc/shadow" ] ||
-       [ -e "$calibreweb_dir/timeshift/snapshots" ] ||
-       [ -e "$calibreweb_dir/www/html/upload2usb" ] ||
-       [ -e "$calibreweb_dir/library/www/html/upload2usb" ]; then
-        echo "$calibreweb_dir appears to be an OS or IIAB root (etc/shadow, timeshift/snapshots, www/html/upload2usb, or library/www/html/upload2usb); use a subfolder such as $calibreweb_dir/calibreweb"
-        exit 1
-    fi
-    mountpoint=$(findmnt -n -o TARGET -T "$calibreweb_dir" | tail -n 1)
-    if [ "$mountpoint" = "$calibreweb_dir" ]; then
-        case "$calibreweb_dir" in
-            /media/*)
-                echo "$calibreweb_dir is the root of a USB mount; use a subfolder such as $calibreweb_dir/calibreweb"
-                exit 1
-                ;;
-        esac
-    fi
-  args:
-    executable: /bin/bash
-  loop: "{{ calibreweb_existing_library_folders }}"
-  changed_when: false
-
-# Library ownership is based on calibreweb_home and the trusted
-# calibreweb_extra_library_paths Ansible variable. Paths from app.db remain
-# available for service access but are never recursively chowned as root.
-- name: Set fixed Calibre-Web ownership paths
-  set_fact:
-    calibreweb_ownership_base_paths:
+    calibreweb_ownership_paths:
       - "{{ calibreweb_home | realpath }}"
       - "{{ calibreweb_state_dir | realpath }}"
       - "{{ calibreweb_cache_dir | realpath }}"
       - "{{ calibreweb_log_dir | realpath }}"
       - "{{ calibreweb_venv_path | realpath }}"
       - "{{ '/library/downloads/calibre-web' | realpath }}"
-
-- name: Set existing trusted Calibre-Web library ownership paths
-  set_fact:
-    calibreweb_extra_ownership_paths: >-
-      {{
-        calibreweb_extra_library_paths_real
-        | intersect(calibreweb_existing_library_folders)
-      }}
-
-- name: Set Calibre-Web folder ownership paths
-  set_fact:
-    calibreweb_ownership_paths: >-
-      {{
-        (
-          calibreweb_ownership_base_paths
-          + calibreweb_extra_ownership_paths
-        ) | unique | list
-      }}
-
-- name: Set Calibre-Web writable paths
-  set_fact:
-    calibreweb_writable_paths: >-
-      {{
-        (
-          calibreweb_ownership_paths
-          + calibreweb_existing_library_folders
-        ) | unique | list
-      }}
 
 # chown and chmod fail on vfat/exFAT, so skip them there. The owner is
 # determined by the mount options; a warning below names them if
@@ -740,7 +586,7 @@
     done
   args:
     executable: /bin/bash
-  loop: "{{ calibreweb_writable_paths }}"
+  loop: "{{ calibreweb_ownership_paths }}"
   register: calibreweb_write_check
   changed_when: false
   failed_when: false
@@ -754,29 +600,25 @@
       NTFS disk, add
       uid={{ calibreweb_uid.stdout }},gid={{ calibreweb_gid }} (and a umask
       that lets its owner write, e.g. 0022) to its mount options (e.g. in
-      /etc/fstab), then unmount and mount it again. For a library outside
-      {{ calibreweb_home }}, add it to calibreweb_extra_library_paths. If it is
-      under /home, {{ calibreweb_user }} also needs permission to enter each
-      parent folder, so move the library to /library instead.
+      /etc/fstab), then unmount and mount it again. If it is under /home,
+      {{ calibreweb_user }} also needs permission to enter each parent folder,
+      so move it to /library instead.
   loop: "{{ calibreweb_write_check.results | default([]) }}"
   when: item.rc | default(0) != 0
 
-# ProtectHome=yes hides /home and /root, so turn it off if any configured
-# Calibre-Web library or writable path is there, even when it is not mounted.
+# ProtectHome=yes hides /home and /root, so turn it off if any fixed
+# Calibre-Web path is there, even when it is not mounted.
 - name: Decide whether Calibre-Web needs access to /home or /root
   set_fact:
     calibreweb_protect_home: >-
       {{
         'no'
         if (
-          (
-            (calibreweb_library_folders + calibreweb_writable_paths)
-            | unique
-            | select('match', '^/(home|root)(/|$)')
-            | list
-            | length
-          ) > 0
-        )
+          calibreweb_ownership_paths
+          | select('match', '^/(home|root)(/|$)')
+          | list
+          | length
+        ) > 0
         else 'yes'
       }}
 
