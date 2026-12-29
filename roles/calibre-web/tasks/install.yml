@@ -62,6 +62,38 @@
     state: present
   when: imagemagick6_policy_xml.stat.exists
 
+# Ghostscript draws a PDF's cover for ImageMagick, in the TMPDIR of calibre-web.service.j2
+# where the uploaded PDF also is.  Ubuntu 26.04+ enforces an AppArmor profile that keeps
+# Ghostscript out of that folder.  Site rules go in /etc/apparmor.d/local (see its README).
+# If that folder is later moved behind a symlink, run: ./runrole --reinstall calibre-web
+- name: Does the OS have AppArmor profile /etc/apparmor.d/gs, for Ghostscript?
+  stat:
+    path: /etc/apparmor.d/gs
+  register: calibreweb_gs_profile
+
+- name: Let Ghostscript draw PDF covers in /library/downloads/calibre-web, if the OS has that profile
+  when: calibreweb_gs_profile.stat.exists
+  block:
+
+    - name: Allow that folder in /etc/apparmor.d/local/gs (rules the admin put there are kept)
+      blockinfile:
+        path: /etc/apparmor.d/local/gs
+        marker: "# {mark} IIAB CALIBRE-WEB"
+        block: |
+          "{{ '/library/downloads/calibre-web' | realpath }}/**" rw,
+        create: yes
+
+    - name: Is AppArmor enabled? (aa-enabled)
+      command: aa-enabled --quiet
+      register: calibreweb_aa_enabled
+      failed_when: false
+      changed_when: false
+
+    - name: Reload AppArmor profile /etc/apparmor.d/gs, if AppArmor is enabled
+      command: apparmor_parser -r /etc/apparmor.d/gs
+      ignore_errors: True    # Fails if a rule of the admin's is mistyped: only PDF covers need this
+      when: calibreweb_aa_enabled.rc == 0
+
 - name: "Create 2 Calibre-Web folders to store data and config files: {{ calibreweb_home }}, {{ calibreweb_config }} (each set to {{ calibreweb_user }}:{{ apache_user }}, default to 0755)"
   file:
     state: directory
