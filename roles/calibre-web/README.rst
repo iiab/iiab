@@ -238,7 +238,8 @@ But first: back up your content **and** configuration settings, as outlined
 above!
 
 If your library is on a USB stick or drive, ``iiab-update`` also reruns the
-``usb_lib`` role when it is installed, so that Calibre-Web restarts whenever
+``usb_lib`` role when it is installed, to bring the USB mount fixes to existing
+boxes.  Calibre-Web's role installs the hook that restarts Calibre-Web whenever
 that drive is plugged in again.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
