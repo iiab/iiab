@@ -1,0 +1,33 @@
+#!/bin/bash -e
+# Use the OS's own systemd-udevd.service again, and write the boot images again.
+#
+# Until December 2026, roles/usb_lib copied systemd-udevd.service from the OS to
+# /etc/systemd/system, with 'MountFlags=shared' added.  usbmount@.service mounts
+# USB sticks without that.  The copy doesn't change when the OS upgrades systemd,
+# and udev 263 (Ubuntu 27.04) can't start from an older one.  dracut puts the
+# copy in the boot image too, so no disk is found at the next boot.
+#
+# Run by iiab-update, by roles/usb_lib, and by scripts/ansible: an iiab-update
+# from before 2026-12-07 runs that one from the new checkout, but not this.
+
+UNIT=/etc/systemd/system/systemd-udevd.service
+OLD=$UNIT.iiab-old    # Stays until the boot images are written, so a run that stopped halfway is repeated
+
+if grep -q '^MountFlags=shared' $UNIT 2> /dev/null; then
+    mv $UNIT $OLD
+fi
+[[ -f $OLD ]] || exit 0
+
+echo -e "\n\e[4mUsing the OS's own systemd-udevd.service again, instead of IIAB's older copy\e[0m\n"
+systemctl daemon-reload
+systemctl reset-failed systemd-udevd 2> /dev/null || true
+systemctl restart systemd-udevd || true    # The next boot starts it too
+
+# initramfs-tools (Debian, Raspberry Pi OS) never copies that file
+if command -v dracut > /dev/null && command -v update-initramfs > /dev/null; then
+    if ! update-initramfs -u -k all; then
+        echo -e "\n\e[41;1mThe boot image could not be written. PLEASE DON'T RESTART THIS MACHINE: check 'df -h /boot' then run: sudo $(readlink -f "$0")\e[0m\n" >&2
+        exit 1
+    fi
+fi
+rm $OLD
