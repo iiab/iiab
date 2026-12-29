@@ -47,10 +47,17 @@ fi
 # world-writable: etc/shadow catches another Linux system,
 # www/html/upload2usb catches an IIAB /library disk mounted at its root, and
 # library/www/html/upload2usb catches a whole IIAB filesystem layout.
+# On btrfs, Ubuntu and Mint keep the system in @, and Debian in @rootfs.
+# A disk in /etc/fstab is this box's own, e.g. its /home.
 if [ -e "$UM_MOUNTPOINT/etc/shadow" ] ||
+   [ -e "$UM_MOUNTPOINT/@/etc/shadow" ] ||
+   [ -e "$UM_MOUNTPOINT/@rootfs/etc/shadow" ] ||
+   findmnt -n --fstab -S "${UM_DEV%%[*}" >/dev/null ||
    [ -e "$UM_MOUNTPOINT/www/html/upload2usb" ] ||
    [ -e "$UM_MOUNTPOINT/library/www/html/upload2usb" ]; then
-    logger -t "usb_lib (70-usb-library)" "ERROR: Refusing to use $UM_MOUNTPOINT: it contains an OS or IIAB root (etc/shadow, www/html/upload2usb or library/www/html/upload2usb)"
+    logger -t "usb_lib (70-usb-library)" "ERROR: Refusing to use $UM_MOUNTPOINT: it is in /etc/fstab, or contains an OS or IIAB root (etc/shadow, www/html/upload2usb or library/www/html/upload2usb)"
+    # A link left by an earlier stick (e.g. after a power cut) would still show it at http://box/usb
+    rm -f "{{ doc_root }}/local_content/$(basename "$UM_MOUNTPOINT" | tr a-z A-Z)"
     exit 1
 fi
 
@@ -102,3 +109,10 @@ CONTENT_LINK="{{ doc_root }}/local_content/$CONTENT_LINK_USB"
 logger -t "usb_lib (70-usb-library)" "Creating link from $CONTENT_LINK to $SHARE_DIR"
 rm -rf $CONTENT_LINK
 ln -s $SHARE_DIR $CONTENT_LINK
+
+# If Calibre-Web's library is on this drive, restart Calibre-Web: its sandbox still
+# holds the drive as it was before it was unplugged, so its book pages would fail.
+if grep -qE "^ReadWritePaths=\"-?${UM_MOUNTPOINT}(/|\"|$)" /etc/systemd/system/calibre-web.service 2>/dev/null; then
+    logger -t "usb_lib (70-usb-library)" "Restarting Calibre-Web, as its library is on $UM_MOUNTPOINT"
+    systemctl --no-block try-restart calibre-web
+fi
