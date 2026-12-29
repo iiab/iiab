@@ -92,7 +92,6 @@ if [ "$1" = add ]; then
     #   can contain spaces, which makes things a little bit less comfortable).
     DEVINFO=$(/sbin/blkid -p $DEVNAME)
     FSTYPE=$(echo "$DEVINFO" | sed 's/.*[[:blank:]]TYPE="\([^"]*\)".*/\1/g; s/[[:blank:]]*//g;')
-    UUID=$(echo "$DEVINFO"   | sed 's/.*[[:blank:]]UUID="\([^"]*\)".*/\1/g; s/[[:blank:]]*//g;')
     USAGE=$(echo "$DEVINFO"  | sed 's/.*[[:blank:]]USAGE="\([^"]*\)".*/\1/g; s/[[:blank:]]*//g;')
 
     if ! echo $USAGE | egrep -q "(filesystem|disklabel)"; then
@@ -123,15 +122,17 @@ if [ "$1" = add ]; then
         exit
     fi
 
-    # Try to use specifications in /etc/fstab to skip.
-    if egrep -q "^[[:blank:]]*$DEVNAME" /etc/fstab; then
-        log debug "skipping /$DEVNAME exit"
+    # Skip devices configured in /etc/fstab in any form:
+    # /dev/..., UUID=, PARTUUID=, LABEL=, PARTLABEL=, /dev/disk/by-*, etc.
+    # Also never mount a second copy of a device that is already mounted.
+    if /usr/bin/findmnt -n --fstab -S "/$DEVNAME" >/dev/null 2>&1; then
+        log info "skipping /$DEVNAME: it is already configured in /etc/fstab"
         lockfile-remove /var/run/usbmount/.mount
         exit
-    elif grep -q "^[[:blank:]]*UUID=$UUID" /etc/fstab; then
-        log debug "skipping $UUID"
+    elif /usr/bin/findmnt -n -S "/$DEVNAME" >/dev/null 2>&1; then
+        log info "skipping /$DEVNAME: it is already mounted"
         lockfile-remove /var/run/usbmount/.mount
-	exit
+        exit
     else
         log debug "/$DEVNAME contains filesystem type $FSTYPE"
         fstype=$FSTYPE

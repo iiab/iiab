@@ -41,8 +41,10 @@ Technical Details:
   for download at http://box/usb. (IIAB refuses Timeshift backup drives, as
   they hold copies of system files.) Keep private files on a different drive, or
   set ``usb_lib_writable_sticks: False`` before installing.
-* IIAB refuses disks whose root contains ``etc/shadow`` (another Linux
-  system, including btrfs subvolumes ``@`` and ``@rootfs``),
+* IIAB does not mount, share, or modify a disk already configured in
+  ``/etc/fstab`` (the system mounts and manages it itself, for example a USB
+  drive holding ``/home``). IIAB refuses disks whose root contains ``etc/shadow``
+  (another Linux system, including btrfs subvolumes ``@`` and ``@rootfs``),
   ``www/html/upload2usb`` (an IIAB ``/library`` disk), or
   ``library/www/html/upload2usb`` (a whole IIAB filesystem layout). This
   prevents IIAB from making system or IIAB files world-writable or exposing
