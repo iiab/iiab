@@ -151,8 +151,21 @@ On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
 ``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
 error if the library is at the root of a USB mount, or if it contains an OS or
 IIAB root (``etc/shadow``, ``www/html/upload2usb`` or
-``library/www/html/upload2usb``); move the library into a subfolder such as
-``/media/usb0/calibreweb`` and select that folder in Calibre-Web.
+``library/www/html/upload2usb``). ``iiab-update`` then stops too, so it is best
+to move such a library before upgrading. If Calibre-Web was already stopped by
+this error, move the library (``metadata.db`` and its book folders) into a
+subfolder such as ``/media/usb0/calibreweb``, start it with
+``sudo systemctl start calibre-web``, and select that folder in Calibre-Web.
+Then add it to ``calibreweb_extra_library_paths`` in
+``/etc/iiab/local_vars.yml``::
+
+  calibreweb_extra_library_paths: ['/media/usb0/calibreweb']
+
+and run ``./runrole calibre-web`` from ``/opt/iiab/iiab`` (without
+``--reinstall``). The role gives
+``calibreweb`` ownership of the folders listed there, so no separate ``chown``
+is needed. On FAT, exFAT or NTFS it skips ownership changes, and the mount
+options decide access.
 
 For a drive that will be moved between systems, prefer exFAT, FAT32 or NTFS: IIAB
 mounts them with ``umask=0000``, so any local user can read and write without
@@ -223,9 +236,9 @@ introduced in July 2024.
 But first: back up your content **and** configuration settings, as outlined
 above!
 
-If your library is on a USB stick or drive, also run this once, so that
-Calibre-Web restarts whenever that drive is plugged in again (``iiab-update``
-does not update USB_LIB)::
+If your library is on a USB stick or drive, also rerun the ``usb_lib`` role
+once, so that Calibre-Web restarts whenever that drive is plugged in again
+(``iiab-update`` does not update USB_LIB)::
 
   cd /opt/iiab/iiab
   sudo ./runrole --reinstall usb_lib
