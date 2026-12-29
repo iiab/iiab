@@ -138,6 +138,14 @@ only trusted library folders. A library in another user's home folder should
 be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
 parent folder allows access.
 
+When upgrading from an older Calibre-Web that ran as root, a library folder
+other than ``/library/calibre-web`` that is still owned by root is not taken
+over automatically: paths chosen in Calibre-Web are not recursively chowned as
+root. If uploads to it fail (e.g. ``attempt to write a readonly database``),
+either give the folder to ``calibreweb`` or add it to
+``calibreweb_extra_library_paths`` and run the role again. The default library
+``/library/calibre-web`` is updated automatically.
+
 On a USB disk, use a subfolder such as ``/media/usb0/books`` to keep
 Calibre-Web's files separate from Upload2USB's ``UPLOADS.*`` folders. For a
 drive that will be moved between systems, prefer exFAT, FAT32 or NTFS: IIAB
@@ -173,7 +181,10 @@ IIAB does by default), or configure those in NGINX instead.
 
 ``lb``, ``yt-dlp`` and ``deno`` run code from Calibre-Web's virtual environment, which
 the service user can change, so avoid running them with ``sudo``. Run them as
-``calibreweb`` instead, or use ``sudo iiab-update`` to upgrade them.
+``calibreweb`` instead, or use ``sudo iiab-update`` to upgrade them. For
+example::
+
+  sudo -u calibreweb yt-dlp --version
 
 Errors and warnings can be seen if you run::
 
