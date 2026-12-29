@@ -7,8 +7,8 @@
 $title = "Upload to USB Results";
 include("upload2usb.php");
 
-// Keep uploaded folders and files writable on native Linux USB drives, so they
-// stay usable when the drive is moved to another system.
+// Keep uploaded folders and files writable on native Linux USB drives so they
+// remain usable when the drive is moved to another system.
 umask(0000);
 
 //get folder path where file will be stored
@@ -45,10 +45,10 @@ if ($upload_ok == 0) {
 // if everything is ok, try to upload file
 } else {
   if (move_uploaded_file($_FILES["uploaded_file"]["tmp_name"], $target_file)) {
-    // On the same filesystem, move_uploaded_file() keeps PHP's 0600 temporary
-    // file mode.  Set the mode explicitly so the uploaded file stays writable
-    // when the drive is moved to another system.  FAT/exFAT/NTFS do not allow
-    // chmod, but their mount options already make the file writable.
+    // On the same filesystem, move_uploaded_file() preserves PHP's 0600
+    // temporary-file mode. Set the mode explicitly so the uploaded file stays
+    // writable when the drive is moved to another system. FAT/exFAT/NTFS do
+    // not allow chmod, but their mount options already make the file writable.
     if (!@chmod($target_file, 0666) && (fileperms($target_file) & 0666) != 0666) {
         error_log("UPLOAD2USB: unable to set mode on $target_file");
     }

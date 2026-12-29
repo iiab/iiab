@@ -16,7 +16,12 @@ As of September 2025, automount is handled by usbmount: (`devmon included with u
 
 Technical Details:
 
-* USB sticks / drives must be formatted with one of the filesystems listed under "FILESYSTEMS=" at ``/etc/usbmount/usbmount.conf`` — these are specified on/around Line 17 of: `/opt/iiab/iiab/roles/usb_lib/files/usbmount/usbmount.conf <https://github.com/iiab/iiab/blob/master/roles/usb_lib/files/usbmount/usbmount.conf#L17>`_ — ``iiab-update`` replaces that file, so keep a copy of any changes you make to it.
+* USB sticks and drives must use one of the filesystems listed under
+  ``FILESYSTEMS=`` in ``/etc/usbmount/usbmount.conf``. These are specified
+  around line 17 of
+  `/opt/iiab/iiab/roles/usb_lib/files/usbmount/usbmount.conf <https://github.com/iiab/iiab/blob/master/roles/usb_lib/files/usbmount/usbmount.conf#L17>`_.
+  ``iiab-update`` replaces that file, so keep a copy of any changes you make
+  to it.
 
 * If your IIAB was built on a Graphical Desktop OS (instead of a headless OS, like Raspberry Pi OS Lite), USB sticks will sometimes problematically be mounted twice by default, once by usbmount and once by the desktop.  You must disable the automount function in the Desktop in order to use the "Upload to USB" functionality, which allows students to upload their work to your USB stick. (`Issue #4066 <https://github.com/iiab/iiab/issues/4066>`_)
 
@@ -26,10 +31,39 @@ Technical Details:
     * **WARNING:** Using dconf-editor that was opened from the command line may not work. In at least Linux Mint, there are `known syncing issues <https://github.com/iiab/iiab/issues/4066#issuecomment-3238784694>`_ between the application opened by the command line and the one opened by the Applications menu.
   * EXAMPLE: To disable Desktop automount within "Raspberry Pi OS Bookworm (with graphical desktop)", go to File Manager (pcmanfm) → Edit → Preferences → Volume Management, and uncheck "Mount removable media automatically when they are inserted".
 
-* For USB drives that will be moved between systems, prefer exFAT, FAT32 or NTFS: these filesystems do not store Unix ownership, and when ``usb_lib_writable_sticks: True`` IIAB mounts them with ``umask=0000`` so any local user can read and write.
-* On native Linux filesystems, ``chmod -R a+rwX`` also makes private files (for example mode 0600 or 0700) readable and writable by any local user, and downloadable at http://box/usb when the stick has no ``/PUBLIC`` folder. Keep private files on a different drive, or set ``usb_lib_writable_sticks: False`` before installing.
-* IIAB mounts, but does not share or change, a disk already configured in ``/etc/fstab`` (the system mounts and manages it itself, for example a USB drive holding ``/home``), or whose root contains ``etc/shadow`` (another Linux system, also in btrfs subvolume ``@`` or ``@rootfs``), ``www/html/upload2usb`` (an IIAB ``/library`` disk) or ``library/www/html/upload2usb`` (a whole IIAB filesystem layout) so it cannot make system or IIAB files world-writable or expose them at http://box/usb.
-* IIAB will generally mount USB sticks / drives 'rw' allowing root to both read and write to them.  In addition, in March 2021 (`PR #2715 <https://github.com/iiab/iiab/pull/2715>`_) Kolibri exports were enabled, by also giving non-root users read and write access to VFAT/FAT32, NTFS and exFAT USB sticks — using ``umask=0000`` (in /etc/usbmount/usbmount.conf) to override the ``umask=0022`` default.  This ``umask=0000`` is also required for students to upload to the teacher's VFAT/FAT32, NTFS and exFAT USB sticks, as introduced in January 2025 (`PR #3875 <https://github.com/iiab/iiab/pull/3875>`_).  For native Linux filesystems (ext2, ext3, ext4, btrfs, xfs and f2fs), which do not support ``umask`` mount options, USB_LIB instead makes the mount root writable immediately and runs ``chmod -R a+rwX`` in the background on every mount when ``usb_lib_writable_sticks: True``, so the drive stays usable when moved to another system without blocking the mount.  If, however, you prefer to restore usbmount's default, set ``usb_lib_writable_sticks: False`` in `/etc/iiab/local_vars.yml <http://FAQ.IIAB.IO/#What_is_local_vars.yml_and_how_do_I_customize_it%3F>`_ — please do this prior to installing IIAB — so you don't have to run: ``cd /opt/iiab/iiab ; ./runrole --reinstall usb_lib``
+* For USB drives that will be moved between systems, prefer exFAT, FAT32, or
+  NTFS. These filesystems do not store Unix ownership, and when
+  ``usb_lib_writable_sticks: True`` is set, IIAB mounts them with
+  ``umask=0000`` so any local user can read and write.
+* On native Linux filesystems, ``chmod -R a+rwX`` also makes private files
+  (for example, modes 0600 or 0700) readable and writable by any local user.
+  If the stick has no ``/PUBLIC`` folder, it also makes those files available
+  for download at http://box/usb. Keep private files on a different drive, or
+  set ``usb_lib_writable_sticks: False`` before installing.
+* IIAB does not share or modify a disk already configured in ``/etc/fstab``;
+  the system mounts and manages it itself (for example, a USB drive holding
+  ``/home``). IIAB also refuses disks whose root contains ``etc/shadow``
+  (another Linux system, including btrfs subvolumes ``@`` and ``@rootfs``),
+  ``www/html/upload2usb`` (an IIAB ``/library`` disk), or
+  ``library/www/html/upload2usb`` (a whole IIAB filesystem layout). This
+  prevents IIAB from making system or IIAB files world-writable or exposing
+  them at http://box/usb.
+* IIAB generally mounts USB sticks and drives read-write, allowing root to
+  read and write them. In March 2021 (`PR #2715 <https://github.com/iiab/iiab/pull/2715>`_),
+  Kolibri exports were enabled by giving non-root users read and write access
+  to VFAT/FAT32, NTFS, and exFAT USB sticks, using ``umask=0000`` in
+  ``/etc/usbmount/usbmount.conf`` to override the ``umask=0022`` default.
+  This ``umask=0000`` is also required for students to upload to the
+  teacher's VFAT/FAT32, NTFS, and exFAT USB sticks, as introduced in January
+  2025 (`PR #3875 <https://github.com/iiab/iiab/pull/3875>`_). For native Linux
+  filesystems (ext2, ext3, ext4, btrfs, xfs, and f2fs), which do not support
+  ``umask`` mount options, USB_LIB makes the mount root writable immediately
+  and runs ``chmod -R a+rwX`` in the background on every mount when
+  ``usb_lib_writable_sticks: True`` is set. This keeps the drive usable after
+  it is moved to another system without delaying the mount. If you prefer to
+  restore usbmount's default, set ``usb_lib_writable_sticks: False`` in
+  `/etc/iiab/local_vars.yml <http://FAQ.IIAB.IO/#What_is_local_vars.yml_and_how_do_I_customize_it%3F>`_ before installing IIAB, so you do not need to run:
+  ``cd /opt/iiab/iiab ; ./runrole --reinstall usb_lib``
 
 * Official `usbmount 0.0.22 (2011-08-08) <https://github.com/rbrito/usbmount/tags>`_ documentation:
 

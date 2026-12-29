@@ -1,17 +1,16 @@
 #!/bin/bash
 # Ghostscript wrapper for Calibre-Web.
-# Ubuntu 26.04+ confines /usr/bin/gs with AppArmor profile /etc/apparmor.d/gs.
-# That profile allows /tmp, but not Calibre-Web's temporary folder
-# /library/downloads/calibre-web, where ImageMagick keeps the uploaded PDF and
-# asks Ghostscript to write the page.  Instead of adding that folder to the
-# system-wide profile, run Ghostscript in a bubblewrap sandbox with only the
-# files it was given (read-only) and its output folder under /tmp, which the
-# stock profile already allows.  Other files in the temporary folder stay
-# hidden from Ghostscript, and the rest of the system keeps using the
-# unmodified AppArmor profile.  Used on every OS, including those without an
-# AppArmor profile, and falls back to plain gs when bubblewrap cannot run.
-# Works with Calibre-Web's unprivileged service user, including under the
-# service's systemd sandbox.
+# Ubuntu 26.04+ confines /usr/bin/gs with the AppArmor profile
+# /etc/apparmor.d/gs. The profile allows /tmp but not Calibre-Web's temporary
+# folder, /library/downloads/calibre-web, where ImageMagick stores the uploaded
+# PDF and asks Ghostscript to write pages. Rather than changing the system-wide
+# profile, run Ghostscript in a bubblewrap sandbox with only its input files
+# (read-only) and output folder under /tmp, which the stock profile already
+# allows. Other files in the temporary folder remain hidden from Ghostscript,
+# and the rest of the system continues using the unmodified AppArmor profile.
+# Use the wrapper on every OS, including those without an AppArmor profile, and
+# fall back to plain gs when bubblewrap cannot run. It works with Calibre-Web's
+# unprivileged service user, including under the systemd sandbox.
 set -uo pipefail
 
 root=/library/downloads/calibre-web
@@ -69,7 +68,7 @@ newargs=()
 if [ "$rewrite_out" = 1 ]; then
     outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
     chmod 700 "$outstage"
-    # AppArmor's /tmp rule only applies to files owned by the user running gs.
+    # AppArmor's /tmp rule applies only to files owned by the user running gs.
     # On a FAT disk mounted with uid=1000, files in the temp folder belong to
     # someone else, so stage there and put the result back afterwards.
     if [ "$(stat -c %u -- "$outstage" 2>/dev/null)" != "$euid" ]; then
@@ -92,7 +91,7 @@ stage_input() {
         return 1
     fi
     # A PDF added to an existing book is already in the library, which is hidden
-    # below: pass it in too, whenever the sandbox is used for the output.
+    # below. Pass it in too whenever the sandbox is used for the output.
     if [ "$rewrite_out" != 1 ] && ! in_root "$candidate"; then
         return 1
     fi
@@ -156,12 +155,12 @@ for ((i=0; i<${#args[@]}; i++)); do
     esac
 done
 
-# Nothing in Calibre-Web's temporary folder: Ghostscript can reach the files itself
+# If no files are bound, Ghostscript can access the files itself.
 [ ${#binds[@]} -gt 0 ] || { cleanup; exec /usr/bin/gs "$@"; }
 
-# Hide the rest of Calibre-Web's data from Ghostscript after the needed files
-# above have been mounted.  --unshare-all also removes its network access.
-# No --proc: /proc is hidden too, and gs does not need it.
+# Hide the rest of Calibre-Web's data from Ghostscript after mounting the
+# required files above. --unshare-all also removes its network access.
+# There is no --proc: /proc is hidden too, and gs does not need it.
 hides=()
 for d in /library /home /root /srv /media /mnt /opt /proc /var/tmp /var/log /var/lib/calibre-web "$library_real" "$root_real"; do
     [ "$d" != / ] && [ -d "$d" ] && [ ! -L "$d" ] && hides+=(--tmpfs "$d")
@@ -174,7 +173,7 @@ bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp \
 rc=$?
 
 if [ "$rc" = 0 ] && [ "$rewrite_out" = 1 ]; then
-    # Take only the pages that ImageMagick asked for, e.g. magick-XXXX%d
+    # Move only the pages that ImageMagick requested, such as magick-XXXX%d.
     shopt -s nullglob
     for f in "$outstage/${base%%%*}"*; do
         [ -f "$f" ] && [ ! -L "$f" ] || continue
