@@ -152,8 +152,9 @@ On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
 error if the library is at the root of a USB mount, or if it contains an OS or
 IIAB root (``etc/shadow``, ``www/html/upload2usb`` or
 ``library/www/html/upload2usb``); move the library into a subfolder such as
-``/media/usb0/calibreweb`` and select that folder in Calibre-Web. For a
-drive that will be moved between systems, prefer exFAT, FAT32 or NTFS: IIAB
+``/media/usb0/calibreweb`` and select that folder in Calibre-Web.
+
+For a drive that will be moved between systems, prefer exFAT, FAT32 or NTFS: IIAB
 mounts them with ``umask=0000``, so any local user can read and write without
 ownership stored on the drive. With ``usb_lib_writable_sticks`` enabled, native
 Linux drives are also made world-writable after mount (the mount root is
@@ -221,6 +222,13 @@ introduced in July 2024.
 
 But first: back up your content **and** configuration settings, as outlined
 above!
+
+If your library is on a USB stick or drive, also run this once, so that
+Calibre-Web restarts whenever that drive is plugged in again (``iiab-update``
+does not update USB_LIB)::
+
+  cd /opt/iiab/iiab
+  sudo ./runrole --reinstall usb_lib
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your
