@@ -156,7 +156,7 @@ On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
 ``/media/usb0/books``) to keep Calibre-Web's files separate from Upload2USB's
 ``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
 error if the library is at the root of a USB mount, or if it contains an OS or
-IIAB root (``etc/shadow``, ``www/html/upload2usb`` or
+IIAB root (``etc/shadow``, ``timeshift/snapshots``, ``www/html/upload2usb`` or
 ``library/www/html/upload2usb``). ``iiab-update`` performs this check first and
 stops with instructions while Calibre-Web continues running. Follow those
 instructions, then run ``sudo iiab-update`` again. If you ran the role yourself

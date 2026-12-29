@@ -38,7 +38,8 @@ Technical Details:
 * On native Linux filesystems, ``chmod -R a+rwX`` also makes private files
   (for example, modes 0600 or 0700) readable and writable by any local user.
   If the stick has no ``/PUBLIC`` folder, it also makes those files available
-  for download at http://box/usb. Keep private files on a different drive, or
+  for download at http://box/usb. (IIAB refuses Timeshift backup drives, as
+  they hold copies of system files.) Keep private files on a different drive, or
   set ``usb_lib_writable_sticks: False`` before installing.
 * IIAB does not share or modify a disk already configured in ``/etc/fstab``;
   the system mounts and manages it itself (for example, a USB drive holding
