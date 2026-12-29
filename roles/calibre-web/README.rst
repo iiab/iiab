@@ -236,12 +236,9 @@ introduced in July 2024.
 But first: back up your content **and** configuration settings, as outlined
 above!
 
-If your library is on a USB stick or drive, also rerun the ``usb_lib`` role
-once, so that Calibre-Web restarts whenever that drive is plugged in again
-(``iiab-update`` does not update USB_LIB)::
-
-  cd /opt/iiab/iiab
-  sudo ./runrole --reinstall usb_lib
+If your library is on a USB stick or drive, ``iiab-update`` also reruns the
+``usb_lib`` role when it is installed, so that Calibre-Web restarts whenever
+that drive is plugged in again.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your

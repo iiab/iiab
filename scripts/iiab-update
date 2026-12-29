@@ -92,6 +92,75 @@
         calibreweb_src=${calibreweb_src:-/usr/local/calibre-web-py3}
         calibreweb_venv=$(read_calibreweb_env CALIBREWEB_VENV_PATH)
         calibreweb_venv=${calibreweb_venv:-$calibreweb_src/.venv}
+        calibreweb_config=$(read_calibreweb_env CALIBREWEB_CONFIG)
+        calibreweb_config=${calibreweb_config:-/library/calibre-web/config}
+        calibreweb_settings_database=$(read_calibreweb_env CALIBREWEB_SETTINGS_DATABASE)
+        calibreweb_settings_database=${calibreweb_settings_database:-app.db}
+        # Fail before runrole --reinstall calibre-web stops the service or
+        # removes its state if app.db still uses a USB mount root or OS root as
+        # its library folder.
+        calibreweb_preflight_library() {
+            local db=$1
+            [[ -f $db ]] || return 0
+            python3 - "$db" <<'PY'
+import os, sqlite3, subprocess, sys
+
+db_path = sys.argv[1]
+try:
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
+    fields = ["config_calibre_dir"]
+    if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+        fields.append("CASE WHEN config_calibre_split THEN config_calibre_split_dir END")
+    row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
+except sqlite3.Error as exc:
+    print(f"WARNING: could not read Calibre-Web settings from {db_path}: {exc}", file=sys.stderr)
+    sys.exit(0)
+
+protected = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev")
+for path in row or ():
+    if not path or not os.path.isabs(path):
+        continue
+    real = os.path.realpath(path)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in real):
+        continue
+    if real == "/" or any(real == p or real.startswith(p + "/") for p in protected):
+        continue
+    if not os.path.exists(real):
+        continue
+    markers = (
+        os.path.join(real, "etc/shadow"),
+        os.path.join(real, "@", "etc/shadow"),
+        os.path.join(real, "@rootfs", "etc/shadow"),
+        os.path.join(real, "www/html/upload2usb"),
+        os.path.join(real, "library/www/html/upload2usb"),
+    )
+    if any(os.path.exists(p) for p in markers):
+        print(f"""ERROR: Calibre-Web library {real} looks like an OS or IIAB root (etc/shadow, www/html/upload2usb or library/www/html/upload2usb).
+Move the library into a safe subfolder such as /library/calibre-web or /media/usb0/calibreweb,
+select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web),
+add external folders to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list,
+then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+        sys.exit(1)
+    try:
+        mountpoint = subprocess.run(
+            ["findmnt", "-n", "-o", "TARGET", "-T", real],
+            capture_output=True, text=True, check=True
+        ).stdout.splitlines()[-1]
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        continue
+    if mountpoint == real and real.startswith("/media/"):
+        print(f"""ERROR: Calibre-Web library {real} is the root of a USB mount.
+Move the library (metadata.db and its book folders) into a subfolder such as {real}/calibreweb,
+select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web),
+add it to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, e.g.:
+  calibreweb_extra_library_paths: ['{real}/calibreweb']
+then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+        sys.exit(1)
+PY
+        }
         detect_calibreweb_service_manager() {
             local manager
             manager=$(read_calibreweb_env CALIBREWEB_SERVICE_MANAGER)
@@ -241,6 +310,7 @@ PY
             # 2026-12-07: The venv now lives in .venv; an old install (root
             # pyvenv.cfg) is migrated by ./runrole --reinstall calibre-web.
             if [[ ! -x $calibreweb_venv/bin/pip || -f $calibreweb_src/pyvenv.cfg ]]; then
+                calibreweb_preflight_library "$calibreweb_config/$calibreweb_settings_database"
                 cd /opt/iiab/iiab
                 echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web    # move the venv into .venv\e[0m\n"
                 ./runrole --reinstall calibre-web
@@ -277,6 +347,7 @@ PY
                 esac
             fi
         else
+            calibreweb_preflight_library "$calibreweb_config/$calibreweb_settings_database"
             cd /opt/iiab/iiab
             echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web\e[0m\n"
             ./runrole --reinstall calibre-web
@@ -314,6 +385,14 @@ PY
         if [[ -n $calibreweb_was_active ]] || calibreweb_service_enabled; then
             calibreweb_service_do restart
         fi
+    fi
+
+    # Update the usb_lib mount hook too, so Calibre-Web restarts when its USB
+    # library is unplugged and plugged in again under the systemd sandbox.
+    if grep -q 'usb_lib_installed: True' /etc/iiab/iiab_state.yml; then
+        cd /opt/iiab/iiab
+        echo -e "\n\e[4mNow running: ./runrole --reinstall usb_lib\e[0m\n"
+        ./runrole --reinstall usb_lib
     fi
 
     # 2024-07-17: Run Admin Console stanza last for safety -- it failed ~50% of the
