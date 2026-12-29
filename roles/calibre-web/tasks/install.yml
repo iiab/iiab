@@ -594,10 +594,17 @@
       - "{{ calibreweb_venv_path | realpath }}"
       - "{{ '/library/downloads/calibre-web' | realpath }}"
 
+# When config is inside calibreweb_home, its owner comes from the recursive
+# change there.  Never resolve it as root later: the service user could have
+# swapped it for a link to another folder.
 - name: Set Calibre-Web config ownership paths
   set_fact:
-    calibreweb_config_ownership_paths:
-      - "{{ calibreweb_config | realpath }}"
+    calibreweb_config_ownership_paths: >-
+      {{
+        []
+        if calibreweb_config.startswith(calibreweb_home ~ '/')
+        else [calibreweb_config | realpath]
+      }}
 
 - name: Set existing trusted Calibre-Web library ownership paths
   set_fact:
@@ -683,9 +690,26 @@
     - {path: "{{ calibreweb_state_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_log_dir }}", mode: "0750"}
-    - {path: "{{ calibreweb_config }}", mode: "0750"}
     - {path: "{{ calibreweb_venv_path }}", mode: "0700"}
   when: (item.path | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+
+# Do not resolve config through a symlink here.  With follow: false, a config
+# folder swapped for a link makes this task fail instead of changing the target.
+- name: Restrict permissions of private Calibre-Web config folder
+  file:
+    path: "{{ calibreweb_config }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0750"
+    follow: false
+  when: >-
+    (
+      (calibreweb_home | realpath)
+      if calibreweb_config.startswith(calibreweb_home ~ '/')
+      else (calibreweb_config | realpath)
+    )
+    in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
 
 - name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
   environment:
