@@ -20,8 +20,9 @@ FOR TESTING OR FALLBACK ONLY
 
 ---
 
-## `maps_vector_zoom: nat-z8` (89.4 MB)
-'low res' - mostly borders, rivers, country names, large roads. (Uses Natural Earth instead of OpenStreetMap)
+## `maps_vector_zoom: 6-opt` (223.8 MB)
+'low res' osm, up to zoom level 6, optimized by iiab (adding river names, railroads, and other
+thing usually only seen at higher zoom levels)
 
 ---
 

@@ -108,6 +108,13 @@ vector_tiles = {
         'medium res' osm, up to zoom level 11
       """)
     },
+    "6-opt": {
+      "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z06.pmtiles",
+      "details": fix_multiline_spacing("""
+        'low res' osm, up to zoom level 6, optimized by iiab (adding river names, railroads, and other
+        thing usually only seen at higher zoom levels)
+      """)
+    },
     # NOTE: We will pass this into maps.black as if it's the OpenStreetMap data, even though
     # it's Natural Earth. They're both in the OpenMapTiles schema. The OSM and NE variants of
     # the "Natural" style we use are compatible, with just some zoom range differences (which
@@ -115,11 +122,14 @@ vector_tiles = {
     # ("naturalearth6" is separate), even in "generous" attribution mode. However maps.black
     # and the naturalearth website say that crediting authors is unnecessary. It's not worth
     # the time to fix just for consistency.
+    #
+    # DEPRECATED: TODO - remove all trace of nat-z8 on ~2026-03-01
     "nat-z8": {
       "url": f"{iiab_map_host_url}/naturalearth-openmaptiles.{maps_slow_data_date}.z00-z08.pmtiles",
-      "details": fix_multiline_spacing("""
-        'low res' - mostly borders, rivers, country names, large roads. (Uses Natural Earth instead of OpenStreetMap)
-      """)
+      "hidden": True,
+      #"details": fix_multiline_spacing("""
+      #  'low res' - mostly borders, rivers, country names, large roads. (Uses Natural Earth instead of OpenStreetMap)
+      #""")
     },
     "1-ci": {
       "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z01.pmtiles",
@@ -129,7 +139,7 @@ vector_tiles = {
         'skeleton' osm, up to zoom level 1
       """)
     },
-  }, ["1-ci", "nat-z8", 11, 14]),
+  }, ["1-ci", "6-opt", "nat-z8", 11, 14]),
 }
 
 satellite_tiles = {
@@ -382,6 +392,8 @@ with open("MAPS_CATALOG_DETAILS.md", "w") as f:
     for map_type in catalog:
         f.write(f"# {catalog[map_type]['title']}\n{catalog[map_type]['details']}\n\n---\n\n")
         for zoom, file in catalog[map_type]["tiles"].items():
+            if file.get('hidden'):
+                continue
             file_size = f" ({file['size']})" if 'size' in file else ""
             f.write(f"## `{catalog[map_type]['setting_name']}: {zoom}`{file_size}\n{file['details']}\n\n")
             if 'license' in file:

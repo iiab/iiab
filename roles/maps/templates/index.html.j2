@@ -186,7 +186,7 @@
             let mapStyleChoice
             // keep track of which layer ids refer to OSM layers. At some points we want to
             // show or hide them.
-            let worldMapOSMLayers = new Set()
+            let worldMapOSMLayerIds = new Set()
 
             // set immediately after the tag is defined
             let mb = null
@@ -207,6 +207,270 @@
             let setPMTiles = null
             let PMTilesPromise = new Promise(resolve => {setPMTiles = resolve})
 
+            // This function should not be changing anything. Constructing new objects instead.
+            async function getWorldMapSources (originalSources) {
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
+
+                const worldMapSources = {}
+
+                // For each of originalSources, create a world map source with the maxzoom and url
+                // from the worldPmtilesFile that we detected (if it exists) rather than what maps.black
+                // expects. (Note that if `worldMap.pmtilesFilesCorrected` later returns with an
+                // adjustment to the zoom level, this will end up running again with the new values).
+                //
+                // We could `setMaxZoom` for DATA_KEYS.NE6 as well in case of the tiny CI variant,
+                // (4-ci) but it looks good enough for CI without adjusting.
+                Object.keys(originalSources).forEach(dataKey => {
+                    // For anything that doesn't have a "category", we need `worldMapSources[dataKey]`
+                    // to be set to its unaltered value. And even if it has a category but
+                    // `worldPmtilesFile` is missing, maybe something in the codebase will still
+                    // expect `worldMapSources[dataKey]` to be set. May as well set it just in case.
+                    worldMapSources[dataKey] = {...originalSources[dataKey]}
+
+                    // If there's no category, it's not part of worldPmtilesFiles and thus not a
+                    // world map file we're trying to override here (i.e. NE6 or HILLSHADE).
+                    const category = CATEGORY_FOR_DATA_KEY[dataKey]
+                    if (!category) return
+
+                    // If there's no `worldPmtilesFile`, there's nothing to display regardless so
+                    // don't bother overriding.
+                    const worldPmtilesFile = worldPmtilesFiles[category]
+                    if (!worldPmtilesFile) return
+
+                    worldMapSources[dataKey] = {
+                      ...originalSources[dataKey],
+                      url: pmtilesUrl(worldPmtilesFile.url),
+                      maxzoom: worldPmtilesFile.maxzoom,
+                    }
+                })
+
+                // `originalSources[DATA_KEYS.TERRARIUM]` and `originalSources[DATA_KEYS.HILLSHADE`]
+                // refer to the same object so let's make sure to repeat it here.
+                if (worldPmtilesFiles.terrain && DATA_KEYS.HILLSHADE in originalSources) {
+                    worldMapSources[DATA_KEYS.HILLSHADE] = worldMapSources[DATA_KEYS.TERRARIUM]
+                }
+
+                return worldMapSources
+            }
+
+            // This function should not be changing anything. Constructing new objects instead.
+            async function getFQRSources (originalSources) {
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
+                const fqrs = await downloadedFQRegions
+                const fqrSources = {}
+
+                // Create sources for each FQR by copying originalSources
+                Object.keys(fqrs.regions).forEach(fqrName => {
+                    const region = fqrs.regions[fqrName]
+
+                    Object.keys(originalSources).forEach(dataKey => {
+                        // If there's no category it's not a dataKey that we need to copy
+                        const category = CATEGORY_FOR_DATA_KEY[dataKey]
+                        if (!category) return
+
+                        // If there's no fqrPmtilesFile for this category, there's nothing to copy
+                        const fqrPmtilesFile = region.pmtilesFiles[category]
+                        if (!fqrPmtilesFile) return
+
+                        // FRQs should handle zoom levels just after the world map stops handling it.
+                        // If there's no world map, FQR should handle all zoom levels.
+                        const worldPmtilesFile = worldPmtilesFiles[category]
+                        const minzoom = worldPmtilesFile ? (worldPmtilesFile.maxzoom + 1) : 0
+
+                        // Copy the source, but with our new url, bounds, and minzoom
+                        fqrSources[fqrPmtilesFile.sourceId] = {
+                            ...originalSources[dataKey],
+                            url: pmtilesUrl(fqrPmtilesFile.url),
+                            bounds: region.render_bounds,
+                            minzoom,
+                        }
+                    })
+
+                    // For world map, Hillshade isn't a copy of the struct, it's another pointer to the
+                    // same struct. So, we'll do the same for FQRs.
+                    if (region.pmtilesFiles.terrain && DATA_KEYS.HILLSHADE in originalSources) {
+                        const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
+                        fqrSources[hillshadeFqrId] = fqrSources[region.pmtilesFiles.terrain.sourceId]
+                    }
+                })
+                return fqrSources
+            }
+
+            // This function should not be changing anything. Constructing new objects instead.
+            async function getWorldMapLayers (originalLayers) {
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
+                if (worldPmtilesFiles.vector && worldPmtilesFiles.vector.maxzoom === 6) {
+                    let worldLayers = [];
+                    originalLayers.forEach(originalLayer => {
+                        // This osm-z6 is generated ourselves with Planetiler based on an altered
+                        // version of maps.black's configuration. We promoted a few items to show
+                        // up in z6 tiles that would otherwise show up in higher zoom levels.
+                        //
+                        // However, we generally still want those elements to appear at those higher
+                        // zoom levels. So, we set some minzooms to roughly maintain that previous
+                        // behavior. We also make a few other tweaks.
+
+                        if (originalLayer['source-layer'] === "waterway") {
+                            // We promoted *named* rivers and canals to z6 tiles. Showing them at z6 is too
+                            // much, so we put them at z9. Unnamed rivers don't get included until z12 so it
+                            // won't be in the z6 world map. So, if we set *all* rivers and canals to z9 it
+                            // works out. (I think normally the named rivers would show up at 9 and all
+                            // canals would show up at 12, but let's just keep it simple.)
+                            //
+                            // This has one exception though, which is rivers added from Natural Earth
+                            // (yes, even in the "OSM" maps). Those are added to the tiles as early as
+                            // zoom level 4, which we did not change. However, we did add a marker to
+                            // indicate their importance ("subclass" = "low-zoom"). Here in the
+                            // front end, we use the marker to create a new layer where we don't add a
+                            // minzoom of 9, so it still displays them at z4.
+                            //
+                            // The "low-zoom" rivers should still be selected by the `filter` in the normal river
+                            // layer, but the minzoom of 9 filters them out.
+                            if (
+                              originalLayer.id === "waterway_river" || // from "natural" aka "openfreemap/liberty" theme
+                              originalLayer.id === "waterway-river"    // from "political" aka "qwant/basic" theme
+                            ) {
+                                // First, create th low-zoom-specific river layer that doesn't add a minzoom. Copy the
+                                // layer that these rivers would normally show up in and add "low-zoom" to the filter.
+                                // Note that this is an *additional* layer, not a replacement like most of the layers
+                                // created in this function.
+                                worldLayers.push(
+                                  {
+                                    ...originalLayer,
+                                    id: "waterway-river-low-zoom",
+                                    filter: [
+                                      "all",
+                                      ["==", ["get", "class"], "river"],
+                                      ["==", ["get", "subclass"], "low-zoom"],
+                                    ],
+                                  }
+                                )
+                            }
+
+                            // For all waterway layers (including the one we just copied above), set minzoom 9 if it
+                            // doesn't already have a minzoom. I think the rivers that we altered in Planetiler will
+                            // show up in a couple different waterway layers, so let's just get all of them. Other
+                            // than the "low-zoom" rivers I don't think there are any waterways that should show up
+                            // before zoom 9.
+                            if (originalLayer.minzoom === undefined) {
+                                worldLayers.push({...originalLayer, minzoom: 9})
+                            } else {
+                                worldLayers.push(originalLayer)
+                            }
+                        } else if (originalLayer.id === "landuse-aerodrome") {
+                            // Similarly for airports. Since we are bumping them to z6, we make sure the front end
+                            // only shows them at a higher zoom level to keep things from getting crowded.
+                            //
+                            // Most airport related layers have minzooms already but we add one to this specific layer
+                            // (which exists in one specific style)
+                            worldLayers.push({...originalLayer, minzoom: 9})
+                        } else if (originalLayer['source-layer'] === "transportation" && originalLayer.id.includes("rail")) {
+                            // Similarly for railroads. Since we are bumping them to z6, we make sure the front end
+                            // only shows them at a higher zoom level to keep things from getting crowded.
+                            //
+                            // I think none of these layers have a minzoom set, but just in case don't overwrite one that's there.
+                            if (originalLayer.minzoom === undefined) {
+                                worldLayers.push({...originalLayer, minzoom: 8})
+                            } else {
+                                worldLayers.push(originalLayer)
+                            }
+                        } else if (originalLayer.type === 'symbol') {
+                            // Finally, all the new lake and river labels are overwhelming somehow when zoomed in,
+                            // causing slowdown and even crashes. Just hide all the symbols after zoom 15. There's
+                            // not much to see past there on z6 file anyway.
+                            if (originalLayer.maxzoom === undefined) {
+                                worldLayers.push({...originalLayer, maxzoom: 15})
+                            } else {
+                                worldLayers.push(originalLayer)
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.S2) {
+                            // For sorting later
+                            worldLayers.push({...originalLayer, satellite: true})
+                        } else {
+                            // For any layers that we didn't address, add it unaltered and in the original order
+                            worldLayers.push(originalLayer)
+                        }
+                    })
+                    return worldLayers
+                } else {
+                    // If we're not on osm-z6, we use the normal (if truncated) maps.black
+                    // pmtiles files, so we don't need to tweak the style
+                    return [...originalLayers]
+                }
+            }
+
+            // This function should not be changing anything. Constructing new objects instead.
+            async function getFQRLayers (originalLayers) {
+                const fqrs = await downloadedFQRegions
+                let fqrLayers = [];
+
+                // Make an FQR version of each of the "original" layers (i.e. not the possibly-altered
+                // layers returned by `getWorldMapLayers`).
+
+                Object.keys(fqrs.regions).forEach(fqrName => {
+                    const region = fqrs.regions[fqrName]
+                    const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
+
+                    originalLayers.map(originalLayer => {
+                        if (originalLayer.source === DATA_KEYS.S2) {
+                            if (region.pmtilesFiles.satellite) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: region.pmtilesFiles.satellite.sourceId,
+                                  satellite: true, // for sorting later
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.OSM) {
+                            if (region.pmtilesFiles.vector) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: region.pmtilesFiles.vector.sourceId,
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.HILLSHADE) {
+                            if (region.pmtilesFiles.terrain) {
+                                return {
+                                  ...originalLayer,
+                                  id: makeFqrLayerId(fqrName, originalLayer.id),
+                                  source: hillshadeFqrId,
+                                }
+                            }
+                        } else if (originalLayer.source === DATA_KEYS.NE6) {
+                            // pass, only world map
+                        } else if (originalLayer.id === BACKGROUND_LAYER_ID) {
+                            // pass, only world map (note that we're testing the *layer id* here; there is no source used)
+                        } else {
+                            console.warn(`Unhandled world map layer for ${fqrName}: ${originalLayer}`)
+                        }
+                    })
+                    .filter(Boolean) // We don't always create a layer
+                    .forEach(fqrLayer => {
+                        fqrLayers.push(fqrLayer)
+                    })
+                })
+
+                return fqrLayers
+            }
+
+            async function sortLayers (layers) {
+                // We've copied all of the world layers to FQRs, in the same order. Now it's time to take all of the
+                // satellite layers and move them to the beginning.
+                for (const [index, layer] of layers.entries()) {
+                    layer.__sortOrder = index
+                }
+                layers.sort((a, b) => {
+                    const a_s2maps = Boolean(a.satellite)
+                    const b_s2maps = Boolean(b.satellite)
+                    if (a_s2maps !== b_s2maps) {
+                        return b_s2maps - a_s2maps
+                    } else {
+                        return a.__sortOrder - b.__sortOrder
+                    }
+                })
+            }
+
             // One namespace for all changes
             iiabMapsDotBlackPatch = {
                 getPMTilesClass: async _PMTiles => {
@@ -216,146 +480,49 @@
                 patchResource: async handlerResult => {
                     const style = handlerResult && handlerResult.data
                     if (style && style.sources && !style.iiabPatched) {
-                        const fqrs = await downloadedFQRegions
+                        // Make some tweaks to world map sources, and also make new FQR sources based on the
+                        // world map sources. We try to do this in a functional style: create new sources and
+                        // set them back to `style.sources` rather than editing them in place, to avoid the
+                        // changes to the world map sources inadvertently affecting the FQR sources.
+                        const originalSources = style.sources
+                        style.sources = {
+                          ...await getWorldMapSources(originalSources),
+                          ...await getFQRSources(originalSources),
+                        }
 
-                        // Grab the sources and layers as they are so we can replicate them in FQRs
-                        const worldMapLayers = [...style.layers]
-                        worldMapOSMLayers = new Set()
-                        const activeWorldMapSourceIds = Object.keys(style.sources)
-                        worldPmtilesFiles = await worldMap.pmtilesFiles
+                        // In case of updating maps.black or something, make sure we didn't miss any new sources.
+                        Object.keys(originalSources).forEach(worldSourceId => {
+                            if (!WORLD_SOURCE_DATA_KEYS.has(worldSourceId)) {
+                                console.warn(`Unhandled world map source for ${fqrName}: ${worldSourceId}`)
+                            }
+                        })
 
-                        // Create FQR sources and layers by copying the same from the world map.
+                        // Possibly tweak world map layers, and also create FQR layers by copying the same
+                        // from the world map.
+                        // 
                         // Order of layers matters. We want the FQR layers to be after the world map layers
                         // so the FQR shows up on top. We also want all of the FQR layers to be in the same
                         // order as their world map counterpart so it shows up correctly.
                         //
-                        // There's one exception though, which is that we want all satellite, world or FQR,
-                        // to be the bottom layers. This is because the world vector may in some cases be
-                        // on top of an FQR satellite in hybrid mode.
-                        Object.keys(fqrs.regions).forEach(fqrName => {
-                            const region = fqrs.regions[fqrName]
-
-                            const hillshadeFqrId = makeFqrSourceId(fqrName, DATA_KEYS.HILLSHADE);
-
-                            // For each currently active world map source, make a corresponding FQR source
-                            activeWorldMapSourceIds.forEach(dataKey => {
-                                // If there's no category it's not a dataKey that we need to copy
-                                const category = CATEGORY_FOR_DATA_KEY[dataKey]
-                                if (!category) return
-
-                                // If there's no fqrPmtilesFile for this category, there's nothing to copy
-                                const fqrPmtilesFile = region.pmtilesFiles[category]
-                                if (!fqrPmtilesFile) return
-
-                                // FRQs should handle zoom levels just after the world map stops handling it.
-                                // If there's no world map, FQR should handle all zoom levels.
-                                const worldPmtilesFile = worldPmtilesFiles[category]
-                                const minzoom = worldPmtilesFile ? (worldPmtilesFile.maxzoom + 1) : 0
-
-                                // Copy the source, but with our new url, bounds, and minzoom
-                                style.sources[fqrPmtilesFile.sourceId] = {
-                                    ...style.sources[dataKey],
-                                    url: pmtilesUrl(fqrPmtilesFile.url),
-                                    bounds: region.render_bounds,
-                                    minzoom,
-                                }
-                            })
-
-                            // For world map, Hillshade isn't a copy of the struct, it's another pointer to the
-                            // same struct. So, we'll do the same for FQRs.
-                            if (region.pmtilesFiles.terrain && activeWorldMapSourceIds.includes(DATA_KEYS.HILLSHADE)) {
-                                style.sources[hillshadeFqrId] = style.sources[region.pmtilesFiles.terrain.sourceId]
-                            }
-
-                            // In case of updating maps.black or something, make sure we didn't miss any new sources.
-                            activeWorldMapSourceIds.forEach(worldSourceId => {
-                                if (!WORLD_SOURCE_DATA_KEYS.has(worldSourceId)) {
-                                    console.warn(`Unhandled world map source for ${fqrName}: ${worldSourceId}`)
-                                }
-                            })
-
-                            // Make an FQR version of each layer
-                            worldMapLayers.map(worldLayer => {
-                                if (worldLayer.source === DATA_KEYS.S2) {
-                                    if (region.pmtilesFiles.satellite) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: region.pmtilesFiles.satellite.sourceId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.OSM) {
-                                    // This is unrelated to copying FQR layers. It could be in a different loop.
-                                    worldMapOSMLayers.add(worldLayer.id)
-
-                                    if (region.pmtilesFiles.vector) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: region.pmtilesFiles.vector.sourceId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.HILLSHADE) {
-                                    if (region.pmtilesFiles.terrain) {
-                                        return {
-                                          ...worldLayer,
-                                          id: makeFqrLayerId(fqrName, worldLayer.id),
-                                          source: hillshadeFqrId,
-                                        }
-                                    }
-                                } else if (worldLayer.source === DATA_KEYS.NE6) {
-                                    // pass, only world map
-                                } else if (worldLayer.id === BACKGROUND_LAYER_ID) {
-                                    // pass, only world map (note that we're testing the *layer id* here; there is no source used)
-                                } else {
-                                    console.warn(`Unhandled world map layer for ${fqrName}: ${worldLayer}`)
-                                }
-                            })
-                            .filter(Boolean) // In case we fail to create some layers, we don't want to break everything.
-                            .forEach(fqrLayer => {
-                                style.layers.push(fqrLayer)
-                            })
-
-                        })
-
-                        // We've copied all of the world layers to FQRs, in the same order. Now it's time to take all of the
-                        // satellite layers and move them to the beginning.
-                        for (const [index, layer] of style.layers.entries()) {
-                            layer.__sortOrder = index
-                        }
-                        style.layers.sort((a, b) => {
-                            const a_s2maps = a.id.startsWith(DATA_KEYS.S2) || a.id.startsWith(DATA_KEYS.IIABSAT)
-                            const b_s2maps = b.id.startsWith(DATA_KEYS.S2) || b.id.startsWith(DATA_KEYS.IIABSAT)
-                            if (a_s2maps !== b_s2maps) {
-                                return b_s2maps - a_s2maps
-                            } else {
-                                return a.__sortOrder - b.__sortOrder
-                            }
-                        })
-
-                        // For each currently active world map source, set the maxzoom and url for the
-                        // worldPmtilesFile that we detected (if it exists) rather than what maps.black
-                        // expects.
+                        // There's one exception though, which is that we want all satellite, world or FQR, to
+                        // be the bottom layers. This is because the world vector may in some cases be combined
+                        // with FQR satellite in hybrid mode, so we want to make sure vector is on top.
                         //
-                        // `style.sources[DATA_KEYS.TERRARIUM]` and `style.sources[DATA_KEYS.HILLSHADE`]
-                        // refer to the same object so we only have to set it once.
-                        //
-                        // We could `setMaxZoom` for DATA_KEYS.NE6 as well in case of the tiny CI variant,
-                        // (4-ci) but it looks good enough for CI without adjusting.
-                        activeWorldMapSourceIds.forEach(dataKey => {
-                            // If there's no category, it's not part of worldPmtilesFiles and thus not a
-                            // world map file we're trying to override here (i.e. NE6 or HILLSHADE).
-                            const category = CATEGORY_FOR_DATA_KEY[dataKey]
-                            if (!category) return
-                            const worldPmtilesFile = worldPmtilesFiles[category]
+                        // We try to do this in a functional style: create new layers and set them back to
+                        // `style.layers` rather than editing them in place, to avoid the changes to the
+                        // world map sources inadvertently affecting the FQR sources.
+                        const originalLayers = style.layers
+                        const worldMapLayers = await getWorldMapLayers(originalLayers)
+                        const newLayers = [...worldMapLayers, ...await getFQRLayers(originalLayers)]
+                        sortLayers(newLayers)
+                        style.layers = newLayers
 
-                            // If there's no `worldPmtilesFile`, there's nothing to display regardless so
-                            // don't bother overriding.
-                            if (worldPmtilesFile) {
-                                style.sources[dataKey].url = pmtilesUrl(worldPmtilesFile.url)
-                                style.sources[dataKey].maxzoom = worldPmtilesFile.maxzoom
-                            }
-                        })
+                        // Grab the sources and layers as they are so we can replicate them in FQRs
+                        worldMapOSMLayerIds = new Set(
+                          worldMapLayers
+                            .filter(l => l.source === DATA_KEYS.OSM)
+                            .map(l => l.id)
+                        )
 
                         // NOTE: This handler needs to run every time the style changes, so this flag has to
                         // be set per-`style`, not as a one-time global variable.
@@ -666,7 +833,7 @@
                 await until(mapStyleLoaded)
                 const fqrs = await downloadedFQRegions
 
-                worldMapTerrain = (await worldMap.pmtilesFiles).terrain
+                const worldMapTerrain = (await worldMap.pmtilesFiles).terrain
 
                 if (!mb.terrain) {
                     return
@@ -761,7 +928,7 @@
 
                 // TODO
                 //   regions(On/Off)ScreenSet.forEach(regionName => {
-                //     worldMapOSMLayers.forEach(worldLayerId => {
+                //     worldMapOSMLayerIds.forEach(worldLayerId => {
                 //       mb.map.setLayoutProperty(
                 //         makeFqrLayerId(regionName, worldLayerId), "visibility", "visible" / "none"
                 //       )
@@ -774,7 +941,7 @@
 
             async function hideWorldMapIfObscured(regionsOnScreen) {
                 await until(mapStyleLoaded)
-                worldMapVector = (await worldMap.pmtilesFiles).vector
+                const worldMapVector = (await worldMap.pmtilesFiles).vector
 
                 const shouldHideWorldMap = (
                   worldMapVector &&
@@ -785,7 +952,7 @@
                 if (mb.terrain) {
                     mb.map.setLayoutProperty("hillshade", "visibility", worldLayerVisibility)
                 }
-                worldMapOSMLayers.forEach(
+                worldMapOSMLayerIds.forEach(
                     layerName => mb.map.setLayoutProperty(layerName, "visibility", worldLayerVisibility)
                 )
             }
@@ -1156,7 +1323,7 @@
             // don't match, resolve to `true` so that we know to reload the page.
             worldMap.pmtilesFilesCorrected = (async () => {
                 const PMTiles = await PMTilesPromise
-                worldPmtilesFiles = await worldMap.pmtilesFiles
+                const worldPmtilesFiles = await worldMap.pmtilesFiles
                 const headers = {}
                 let corrected = false
 
@@ -2147,7 +2314,7 @@
                         // After FQRs are loaded, show the button if there are errors
 
                         // In the future we may want to rebuild this every time we add a new alert but this will be fine so
-                        // long as we add the data warninsg within these two parts of the code:
+                        // long as we add the data warnings within these two parts of the code:
                         await downloadedFQRegions
                         await worldMap.pmtilesFilesCorrected
 
