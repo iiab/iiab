@@ -107,7 +107,7 @@ Pretty high quality "s2maps" satellite, up to zoom level 12
 
 ---
 
-## `maps_satellite_zoom: 12-iiab` (87 GB)
+## `maps_satellite_zoom: 12-iiab` (87.4 GB)
 Pretty high quality quality "IIAB" satellite, up to zoom level 12
 
 NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
