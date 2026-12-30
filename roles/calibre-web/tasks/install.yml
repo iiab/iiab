@@ -412,11 +412,11 @@
 
 - name: Provision/Copy both default metadata files (metadata.db, metadata_db_prefs_backup.json) into {{ calibreweb_home }} IF metadata.db did not exist
   copy:
-    src: "{{ item }}"
+    src: "{{ calibreweb_src_path }}/defaults/{{ item }}"
     dest: "{{ calibreweb_home }}"     # /library/calibre-web
-  with_items:
-    - roles/calibre-web/files/metadata.db
-    - roles/calibre-web/files/metadata_db_prefs_backup.json
+  loop:
+    - metadata.db
+    - metadata_db_prefs_backup.json
   when: not metadatadb.stat.exists
 
 - name: Does {{ calibreweb_config }}/{{ calibreweb_settings_database }} exist?
@@ -426,7 +426,7 @@
 
 - name: Provision/Copy default admin settings to {{ calibreweb_config }}/{{ calibreweb_settings_database }} IF it did not exist
   copy:
-    src: roles/calibre-web/files/app.db
+    src: "{{ calibreweb_src_path }}/defaults/app.db"
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
   when: not appdb.stat.exists
 
@@ -438,33 +438,13 @@
   command:
     argv:
       - python3
-      - -c
-      - |
-        import sqlite3, sys
-        db, library, logfile = sys.argv[1:]
-        c = sqlite3.connect(db)
-        columns = {row[1] for row in c.execute("PRAGMA table_info(settings)")}
-        fields = ["config_calibre_dir", "config_logfile"]
-        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
-            fields += ["config_calibre_split", "config_calibre_split_dir"]
-        old = c.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
-        if not old:
-            sys.exit(0)
-        changed = []
-        if old[0] != library:
-            c.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
-            changed.append(old[0] or "")
-        if old[1] and old[1] != logfile:
-            c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
-            changed.append(old[1])
-        if len(old) == 4 and (old[2] or old[3]):
-            c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
-            changed.append("split")
-        if changed:
-            c.commit()
-            print("\n".join(changed))
+      - "{{ calibreweb_src_path }}/scripts/iiab_appdb.py"
+      - configure
+      - --db
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+      - --library
       - "{{ calibreweb_home }}"
+      - --logfile
       - "{{ calibreweb_log }}"
   register: calibreweb_appdb_updated
   changed_when: calibreweb_appdb_updated.stdout | length > 0
