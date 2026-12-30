@@ -443,7 +443,11 @@
         import sqlite3, sys
         db, library, logfile = sys.argv[1:]
         c = sqlite3.connect(db)
-        old = c.execute("SELECT config_calibre_dir, config_logfile, config_calibre_split, config_calibre_split_dir FROM settings LIMIT 1").fetchone()
+        columns = {row[1] for row in c.execute("PRAGMA table_info(settings)")}
+        fields = ["config_calibre_dir", "config_logfile"]
+        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+            fields += ["config_calibre_split", "config_calibre_split_dir"]
+        old = c.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
         if not old:
             sys.exit(0)
         changed = []
@@ -453,7 +457,7 @@
         if old[1] and old[1] != logfile:
             c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
             changed.append(old[1])
-        if old[2] or old[3]:
+        if len(old) == 4 and (old[2] or old[3]):
             c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
             changed.append("split")
         if changed:
