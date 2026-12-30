@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Refresh the bundled Calibre-Web app.db with the current schema.
 
-The shipped roles/calibre-web/files/app.db keeps IIAB's default users,
-shelves, and settings. Run this script against a checkout of Calibre-Web to
-apply its database migrations and reset the fixed IIAB paths.
+The shipped roles/calibre-web/files/app.db keeps IIAB's default users and
+settings. Run this script against a checkout of Calibre-Web to apply its
+database migrations and reapply IIAB's fixed paths and defaults.
 """
 
 from __future__ import annotations
@@ -22,13 +22,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_DB = REPO_ROOT / "roles/calibre-web/files/app.db"
 DEFAULT_SOURCE = Path("/usr/local/calibre-web-py3")
 
-FIXED_SETTINGS: dict[str, int | str | None] = {
+IIAB_SETTINGS: dict[str, int | str | None] = {
     "config_calibre_dir": "/library/calibre-web",
     "config_logfile": "/var/log/calibre-web/calibre-web.log",
     "config_calibre_split": 0,
     "config_calibre_split_dir": None,
     "config_binariesdir": "/usr/bin",
     "config_converterpath": "/usr/bin/ebook-convert",
+    "config_square_covers": 1,
 }
 
 
@@ -43,13 +44,13 @@ def migrate_database(source: Path, db: Path) -> None:
     config_sql.load_configuration(ub.session, Fernet.generate_key())
 
 
-def apply_fixed_settings(db: Path) -> None:
-    """Set IIAB's fixed paths and disable split book folders."""
-    assignments = ", ".join(f"{column} = ?" for column in FIXED_SETTINGS)
+def apply_iiab_settings(db: Path) -> None:
+    """Set IIAB's fixed paths and defaults."""
+    assignments = ", ".join(f"{column} = ?" for column in IIAB_SETTINGS)
     connection = sqlite3.connect(db)
     try:
         result = connection.execute(
-            f"UPDATE settings SET {assignments}", tuple(FIXED_SETTINGS.values())
+            f"UPDATE settings SET {assignments}", tuple(IIAB_SETTINGS.values())
         )
         if result.rowcount != 1:
             raise RuntimeError(f"Expected one settings row, updated {result.rowcount}")
@@ -126,7 +127,7 @@ def update_appdb(target: Path, source: Path, python: Path | None, check: bool) -
             ],
             check=True,
         )
-        apply_fixed_settings(work_db)
+        apply_iiab_settings(work_db)
 
         if work_db.read_bytes() == target.read_bytes():
             print(f"{target} is already up to date")
