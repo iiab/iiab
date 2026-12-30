@@ -11,6 +11,12 @@ This role (1) implements functionality similar to LibraryBox, to mount "teacher 
 
 As of September 2025, automount is handled by usbmount: (`devmon included with udevil <https://ignorantguru.github.io/udevil/>`_ might be considered in future)
 
+This role does not make IIAB's main ``/library`` filesystem hot-pluggable.
+Keep the device containing ``/library`` connected when the machine boots. If it
+is inserted after boot, reboot before starting services because Kiwix, the web
+menu, Calibre-Web and other IIAB services depend on ``/library`` being mounted
+when they start.
+
 * A script in this role (/etc/usbmount/mount.d/70-usb-library) looks in the root of the mounted USB stick for folder /PUBLIC and if found, creates a symlink of the form /library/www/html/local_content/USBn pointing to /media/usbn/PUBLIC — where n is generally one of {0, 1, 2, 3, 4, 5, 6, 7}.  *RESULT: Only documents within /PUBLIC are browsable by students.*  This option is very useful to **prevent students from copying uploaded homework!**
 * If however folder /PUBLIC is not found, the symlink is created to the root of the mounted USB stick.  *RESULT: EVERYTHING on the USB stick is browsable by students — just like with a traditional community bulletin board.*  This option is very useful when students are uploading artwork, photo essays, personal audio recordings and **science projects that are intended to be shared!**
 

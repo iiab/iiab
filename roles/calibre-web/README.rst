@@ -125,24 +125,20 @@ Calibre-Web's library, metadata and configuration folder is fixed at
 ``calibreweb_home``, ``calibreweb_config`` and Calibre-Web's **Location of
 Calibre Database** cannot be changed.
 
+Keep the device containing ``/library`` connected when the machine boots. If it
+is inserted after boot, reboot before starting services: Kiwix, the web menu,
+Calibre-Web and other IIAB services all depend on ``/library`` being mounted
+when they start.
+
 Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
 Android), pdsm starts it as ``root`` instead because PRoot has no systemd
 sandbox. On a FAT, exFAT, or NTFS filesystem, ownership cannot be changed; set
 mount options such as ``uid=`` and ``gid=`` so ``calibreweb`` can write.
 
-For a drive that will be moved between systems, prefer exFAT, FAT32, or NTFS:
-IIAB mounts them with ``umask=0000``, so any local user can read and write
-without ownership being stored on the drive. With
-``usb_lib_writable_sticks`` enabled, native Linux drives are also made
-world-writable after mounting (the mount root is updated immediately and the
-rest recursively in the background), and Calibre-Web creates world-writable
-media files, so the drive stays usable on another system once the background
-update finishes.
-
-Before unmounting a drive that holds a Calibre-Web library, run
-``sudo systemctl stop calibre-web``. Otherwise ``umount`` appears to succeed, but
-the drive stays mounted inside Calibre-Web's sandbox. Once the drive is mounted
-again, run ``sudo systemctl start calibre-web``.
+Before unmounting the ``/library`` drive, stop services that use it, including
+Calibre-Web. Otherwise ``umount`` can appear to succeed while a service still
+holds the drive in its sandbox. After reconnecting the drive, reboot before
+using IIAB again.
 
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
@@ -215,12 +211,9 @@ web interface (stored in ``app.db``), move its ``metadata.db`` and book
 folders to ``{{ content_base }}/calibre-web`` before upgrading. The role now
 points ``app.db`` at that fixed folder and turns off split book folders.
 
-During a normal ``iiab-update``, IIAB reruns the ``usb_lib`` role whenever it
-is installed, whether or not a Calibre-Web library is stored on removable USB
-storage. This brings USB mount fixes to existing boxes. It is independent of
-where IIAB's main ``/library`` filesystem is stored or which device boots IIAB.
-Calibre-Web's role installs the hook that restarts Calibre-Web whenever the USB
-drive containing its library is plugged in again.
+If ``/library`` is on a separate USB drive, make sure it is connected before
+running the role or ``iiab-update``. If it is inserted after boot, reboot the
+machine before starting services.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your
