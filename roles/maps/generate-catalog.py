@@ -172,14 +172,14 @@ satellite_tiles = {
     9: {
       "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z09.pmtiles",
       "details": fix_multiline_spacing("""
-        Moderately high quality "s2maps" satellite, up to zoom level 9
+        Medium quality "s2maps" satellite, up to zoom level 9
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
     "9-iiab": {
       "url": f"{iiab_io_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z09.pmtiles",
       "details": fix_multiline_spacing("""
-        Moderately high quality "IIAB" satellite, up to zoom level 9
+        Medium quality "IIAB" satellite, up to zoom level 9
 
         NOTE: `maps_satellite_zoom: 9-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 9`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
@@ -189,14 +189,14 @@ satellite_tiles = {
     11: {
       "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z11.pmtiles",
       "details": fix_multiline_spacing("""
-        Pretty high quality "s2maps" satellite, up to zoom level 11
+        Medium-high quality "s2maps" satellite, up to zoom level 11
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
     12: {
       "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z12.pmtiles",
       "details": fix_multiline_spacing("""
-        Pretty high quality "s2maps" satellite, up to zoom level 12
+        Near-top quality "s2maps" satellite, up to zoom level 12
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
@@ -229,7 +229,7 @@ satellite_tiles = {
     "12-iiab": {
       "url": f"{switnet_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z12.pmtiles",
       "details": fix_multiline_spacing("""
-        Pretty high quality quality "IIAB" satellite, up to zoom level 12
+        Near-top quality "IIAB" satellite, up to zoom level 12
 
         NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 13`.

@@ -77,14 +77,14 @@ making it equivalent (in resolution) to `maps_satellite_zoom: 8`.
 ---
 
 ## `maps_satellite_zoom: 9` (1.2 GB)
-Moderately high quality "s2maps" satellite, up to zoom level 9
+Medium quality "s2maps" satellite, up to zoom level 9
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 
 ---
 
 ## `maps_satellite_zoom: 9-iiab` (2.6 GB)
-Moderately high quality "IIAB" satellite, up to zoom level 9
+Medium quality "IIAB" satellite, up to zoom level 9
 
 NOTE: `maps_satellite_zoom: 9-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 9`,
 making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
@@ -94,21 +94,21 @@ making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
 ---
 
 ## `maps_satellite_zoom: 11` (22.3 GB)
-Pretty high quality "s2maps" satellite, up to zoom level 11
+Medium-high quality "s2maps" satellite, up to zoom level 11
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 
 ---
 
 ## `maps_satellite_zoom: 12` (85.7 GB)
-Pretty high quality "s2maps" satellite, up to zoom level 12
+Near-top quality "s2maps" satellite, up to zoom level 12
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 
 ---
 
 ## `maps_satellite_zoom: 12-iiab` (87.4 GB)
-Pretty high quality quality "IIAB" satellite, up to zoom level 12
+Near-top quality "IIAB" satellite, up to zoom level 12
 
 NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
 making it equivalent (in resolution) to `maps_satellite_zoom: 13`.
