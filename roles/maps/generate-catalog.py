@@ -29,9 +29,11 @@ CC_BY_NC_SA_MAPS_DOT_BLACK = """
 (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 """.strip().replace("\n", " ")
 
-CC_BY_NC_SA_IIAB_Z13 = "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 0-13 (Contains modified Copernicus Sentinel data 2025)"
+IIAB_SATELLITE_SOURCES = "(Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))"
 
-CC_BY_IIAB_Z6 = "[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6 (Contains modified Copernicus Sentinel data 2025)"
+CC_BY_NC_SA_IIAB_Z13 = f"[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 {IIAB_SATELLITE_SOURCES}"
+
+CC_BY_IIAB_Z6 = f"[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6 {IIAB_SATELLITE_SOURCES}"
 
 # The order that makes sense for explanation in this file may not make as much
 # sense in the generated file. So here, we can reorder it before it gets generated.
