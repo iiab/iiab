@@ -18,17 +18,43 @@
     fail_msg: "PLEASE GIVE VARIABLE 'calibreweb_enabled' A PROPER (UNQUOTED) ANSIBLE BOOLEAN VALUE e.g. IN: /etc/iiab/local_vars.yml"
     quiet: yes
 
-- name: Assert that calibreweb_home and calibreweb_config are fixed under content_base
-  assert:
-    that:
-      - calibreweb_home == content_base ~ '/calibre-web'
-      - calibreweb_config == calibreweb_home ~ '/config'
-    fail_msg: >-
-      calibreweb_home and calibreweb_config are fixed under content_base
-      ({{ content_base }}/calibre-web and its config subfolder). Remove any
-      calibreweb_home or calibreweb_config settings from
-      /etc/iiab/local_vars.yml, then run this role again.
-    quiet: yes
+- block:
+
+    - name: Assert that calibreweb_home and calibreweb_config are fixed under content_base
+      assert:
+        that:
+          - calibreweb_home == content_base ~ '/calibre-web'
+          - calibreweb_config == calibreweb_home ~ '/config'
+        fail_msg: >-
+          Calibre-Web was not changed. Its folder is now always
+          {{ content_base }}/calibre-web, but /etc/iiab/local_vars.yml sets
+          calibreweb_home or calibreweb_config to another one
+          ({{ calibreweb_home }}, {{ calibreweb_config }}). If your books are
+          there: stop calibre-web and move that folder to
+          {{ content_base }}/calibre-web. Then remove both settings from
+          /etc/iiab/local_vars.yml, and run iiab-update again.
+        quiet: yes
+
+  rescue:
+
+    # iiab-update and './runrole --reinstall' delete this line before the role
+    # starts. Without it, the next iiab-update would skip Calibre-Web, and its
+    # old service would look for the folder that was moved.
+    - name: Is Calibre-Web already installed?
+      stat:
+        path: "{{ calibreweb_exec_path }}"
+      register: calibreweb_cps
+
+    - name: "Keep 'calibreweb_installed: True' in {{ iiab_state_file }}, if so"
+      lineinfile:
+        path: "{{ iiab_state_file }}"    # /etc/iiab/iiab_state.yml
+        regexp: '^calibreweb_installed'
+        line: 'calibreweb_installed: True'
+      when: calibreweb_cps.stat.exists
+
+    - name: Stop here, so local_vars.yml can be fixed
+      fail:
+        msg: "{{ ansible_failed_result.msg }}"
 
 
 - block:

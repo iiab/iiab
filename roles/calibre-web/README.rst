@@ -211,8 +211,9 @@ above!
 
 If an older ``/etc/iiab/local_vars.yml`` sets ``calibreweb_home`` or
 ``calibreweb_config`` to another path, the role stops before changing
-anything. Move that folder to ``{{ content_base }}/calibre-web`` and remove
-those settings before running the role again.
+anything. Stop Calibre-Web (``sudo systemctl stop calibre-web``), move that
+folder to ``{{ content_base }}/calibre-web``, remove those settings, then run
+``sudo iiab-update`` again.
 
 If an older installation selected another Calibre-Web library folder in the
 web interface (stored in ``app.db``), move its ``metadata.db`` and book
