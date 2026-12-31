@@ -155,7 +155,7 @@ def calc_zim_perma_ref(uri):
         # as of 10/16/2024 it looks like all Kiwix zims fit this pattern
         # 2. otherwise assume no versioning and perma_ref = filename
         #match = re.search("_[0-5][0-9][0-5][0-9]-[0-5][0-9]$", zim_filename) # good until 2060
-        match = re.search(r'_20[0-9]{2}-(0[1-9]|1[0-2])[a-z]{0,2}$',zim_filename) # more robust regex for date pattern for this century
+        match = re.search(r'_20[0-9]{2}-(0[1-9]|1[0-2])[a-z]{0,2}$', zim_filename, re.IGNORECASE) # more robust regex for date pattern for this century
         if match:
             perma_ref = zim_filename[: match.span()[0]]
         else:
