@@ -247,7 +247,6 @@ If you are installing IIAB Maps for testing purposes (QA, CI, etc), there are "u
 
    maps_vector_zoom: 1-ci
    maps_satellite_zoom: 4-ci
-   maps_satellite_fqr_type: s2maps
 
    maps_search_engine: static
    maps_search_static_db: pop-100k-cities
