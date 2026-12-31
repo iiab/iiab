@@ -78,65 +78,264 @@
     fi
 
     if grep -q 'calibreweb_installed: True' /etc/iiab/iiab_state.yml; then
-        calibreweb_src=/usr/local/calibre-web-py3
-        calibreweb_venv=$calibreweb_src/.venv
-        if [[ $1 == "-f" || $1 == "--fast" ]]; then
-            # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
-            # "nightly" release: https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
-            #
-            # 2026-12-07: The venv now lives in .venv; an old install (root
-            # pyvenv.cfg) is migrated by ./runrole --reinstall calibre-web.
-            if [[ ! -x $calibreweb_venv/bin/pip || -f $calibreweb_src/pyvenv.cfg ]]; then
-                cd /opt/iiab/iiab
-                echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web    # move the venv into .venv\e[0m\n"
-                ./runrole --reinstall calibre-web
-            else
-                cd "$calibreweb_src"
-                if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then
-                    echo -e "\n\e[41;1mIn $calibreweb_src, (1) 'git branch' MUST show current branch 'master' and (2) 'git status' must show NO MODIFIED FILES.\e[0m\n\n"
-                    exit 1
-                fi
-                if systemctl is-active -q calibre-web; then
-                    calibreweb_was_active=1
-                fi
-                echo -e "\e[4mNow running: systemctl stop calibre-web\e[0m\n"
-                systemctl stop calibre-web
-                echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
-                git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
-                echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
-                "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
-                # yt-dlp needs a JavaScript runtime for YouTube, deno by default:
-                # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
-                case $(dpkg --print-architecture) in
-                    amd64|arm64)
-                        if [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
-                            echo -e "\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60\e[0m\n"
-                            if "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60 > /dev/null && [[ -x $calibreweb_venv/bin/deno ]]; then
-                                if [[ -L /usr/local/bin/deno || ! -e /usr/local/bin/deno ]]; then
-                                    ln -sf "$calibreweb_venv/bin/deno" /usr/local/bin/deno
-                                fi
-                            else
-                                echo -e "\n\e[41;1mdeno could not be installed, so YouTube downloads may fail.\e[0m\n"
-                            fi
-                        fi
-                        ;;
-                esac
-            fi
-        else
-            cd /opt/iiab/iiab
-            echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web\e[0m\n"
-            ./runrole --reinstall calibre-web
+        calibreweb_env=/etc/default/calibre-web
+        read_calibreweb_env() {
+            local key=$1
+            [[ -r $calibreweb_env ]] || return 0
+            (
+                # shellcheck disable=SC1090
+                . "$calibreweb_env"
+                printf '%s' "${!key-}"
+            )
+        }
+        calibreweb_src=$(read_calibreweb_env CALIBREWEB_SRC_PATH)
+        calibreweb_src=${calibreweb_src:-/usr/local/calibre-web-py3}
+        calibreweb_venv=$(read_calibreweb_env CALIBREWEB_VENV_PATH)
+        calibreweb_venv=${calibreweb_venv:-$calibreweb_src/.venv}
+        calibreweb_config=$(read_calibreweb_env CALIBREWEB_CONFIG)
+        if [[ -z $calibreweb_config ]]; then
+            # Older installations lack /etc/default/calibre-web. Their app.db is
+            # in calibreweb_home, which iiab.ini records.
+            calibreweb_config=$(sed -n '/^\[calibre-web\]/,/^\[/s/^calibreweb_home *= *//p' /etc/iiab/iiab.ini 2> /dev/null | tail -n 1)
+            calibreweb_config=${calibreweb_config:-/library/calibre-web}/config
         fi
+        calibreweb_settings_database=$(read_calibreweb_env CALIBREWEB_SETTINGS_DATABASE)
+        calibreweb_settings_database=${calibreweb_settings_database:-app.db}
+        # Fail before runrole --reinstall calibre-web stops the service or
+        # removes its state if app.db still uses a USB mount root or OS root as
+        # its library folder.
+        calibreweb_preflight_library() {
+            local db=$1
+            [[ -f $db ]] || return 0
+            # Ansible's Python always has PyYAML; the system's may not.
+            local python=/usr/local/ansible/bin/python3
+            [[ -x $python ]] || python=python3
+            "$python" - "$db" <<'PY'
+import configparser, os, sqlite3, subprocess, sys
 
-        # The role installs lb (library) and yt-dlp into the venv.  An existing
-        # box gets the latest library here, with or without -f, and drops what
-        # earlier installs left behind.
-        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+db_path = sys.argv[1]
+try:
+    db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
+    fields = ["config_calibre_dir"]
+    if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+        fields.append("CASE WHEN config_calibre_split THEN config_calibre_split_dir END")
+    row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
+except sqlite3.Error as exc:
+    print(f"WARNING: Could not read Calibre-Web settings from {db_path}: {exc}", file=sys.stderr)
+    sys.exit(0)
+
+configured = []
+local_vars = {}
+try:
+    import yaml
+    with open("/etc/iiab/local_vars.yml") as f:
+        local_vars = yaml.safe_load(f) or {}
+    if not isinstance(local_vars, dict):
+        local_vars = {}
+except Exception as exc:
+    print(f"WARNING: Could not read /etc/iiab/local_vars.yml: {exc}", file=sys.stderr)
+
+home = local_vars.get("calibreweb_home")
+if not isinstance(home, str) or "{{" in home or "{%" in home:
+    home = None
+    ini = configparser.ConfigParser()
+    try:
+        ini.read("/etc/iiab/iiab.ini")
+        if ini.has_option("calibre-web", "calibreweb_home"):
+            home = ini.get("calibre-web", "calibreweb_home")
+    except Exception as exc:
+        print(f"WARNING: Could not read /etc/iiab/iiab.ini: {exc}", file=sys.stderr)
+if home:
+    configured.append(home)
+
+protected = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev")
+extra = local_vars.get("calibreweb_extra_library_paths", [])
+if isinstance(extra, list):
+    configured.extend(path for path in extra if isinstance(path, str))
+# The role refuses these too, but only after runrole has removed its install
+# state, so later runs of iiab-update would skip Calibre-Web.
+if "{{" not in str(extra) and (not isinstance(extra, list) or any(
+        not str(path).startswith("/") or os.path.realpath(str(path)).count("/") < 2
+        or os.path.realpath(str(path)).startswith(tuple(p + "/" for p in protected))
+        for path in extra)):
+    print("""ERROR: calibreweb_extra_library_paths in /etc/iiab/local_vars.yml must be a list of library folders (not system folders), for example:
+  calibreweb_extra_library_paths: ['/media/usb0/books']
+Correct it, then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+    sys.exit(1)
+
+for path in [*(row or ()), *configured]:
+    if not path or not os.path.isabs(path):
+        continue
+    real = os.path.realpath(path)
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in real):
+        continue
+    if real == "/" or any(real == p or real.startswith(p + "/") for p in protected):
+        continue
+    if not os.path.exists(real):
+        continue
+    move_home = """
+Then stop Calibre-Web, move its config folder there too, and set calibreweb_home to that folder in /etc/iiab/local_vars.yml.""" if path == home else ""
+    markers = (
+        os.path.join(real, "etc/shadow"),
+        os.path.join(real, "@", "etc/shadow"),
+        os.path.join(real, "@rootfs", "etc/shadow"),
+        os.path.join(real, "timeshift/snapshots"),
+        os.path.join(real, "www/html/upload2usb"),
+        os.path.join(real, "library/www/html/upload2usb"),
+    )
+    if any(os.path.exists(p) for p in markers):
+        print(f"""ERROR: Calibre-Web library {real} appears to be an OS or IIAB root (etc/shadow, timeshift/snapshots, www/html/upload2usb, or library/www/html/upload2usb).
+Move the library into a safe subfolder such as /library/calibre-web or /media/usb0/calibreweb.
+Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).{move_home}
+Add external folders to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, replacing {real} if listed.
+Then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+        sys.exit(1)
+    try:
+        mountpoint = subprocess.run(
+            ["findmnt", "-n", "-o", "TARGET", "-T", real],
+            capture_output=True, text=True, check=True
+        ).stdout.splitlines()[-1]
+    except (OSError, subprocess.CalledProcessError, IndexError):
+        continue
+    if mountpoint == real and real.startswith("/media/"):
+        print(f"""ERROR: Calibre-Web library {real} is the root of a USB mount.
+Move the library (metadata.db and its book folders) into a subfolder such as {real}/calibreweb.
+Select that folder in Calibre-Web (if it is stopped, start it first with: systemctl start calibre-web).{move_home}
+Add it to calibreweb_extra_library_paths in /etc/iiab/local_vars.yml as a list, replacing {real} if listed, for example:
+  calibreweb_extra_library_paths: ['{real}/calibreweb']
+Then rerun sudo iiab-update.
+Calibre-Web was not stopped and its install state was not changed.""", file=sys.stderr)
+        sys.exit(1)
+PY
+        }
+        detect_calibreweb_service_manager() {
+            local manager
+            manager=$(read_calibreweb_env CALIBREWEB_SERVICE_MANAGER)
+            if [[ -z $manager ]]; then
+                if [[ ! -d /run/systemd/system ]] && command -v pdsm > /dev/null; then
+                    manager=pdsm
+                else
+                    manager=systemd
+                fi
+            fi
+            printf '%s' "$manager"
+        }
+        calibreweb_service_manager=$(detect_calibreweb_service_manager)
+
+        refresh_calibreweb_account() {
+            local env_user env_group env_stamp
+            calibreweb_service_manager=$(detect_calibreweb_service_manager)
+            env_user=$(read_calibreweb_env CALIBREWEB_USER)
+            env_group=$(read_calibreweb_env CALIBREWEB_GROUP)
+            env_stamp=$(read_calibreweb_env YT_DLP_UPDATE_TIMESTAMP_FILE)
+            if [[ $calibreweb_service_manager == systemd ]]; then
+                calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
+                calibreweb_group=$(systemctl show -p Group --value calibre-web 2> /dev/null || true)
+                calibreweb_stamp=$(systemctl show -p Environment --value calibre-web 2> /dev/null | tr ' ' '\n' | sed -n 's/^YT_DLP_UPDATE_TIMESTAMP_FILE=//p' | tail -n 1)
+            else
+                calibreweb_user=$env_user
+                calibreweb_group=$env_group
+                calibreweb_stamp=$env_stamp
+            fi
+            calibreweb_user=${calibreweb_user:-${env_user:-root}}
+            calibreweb_group=${calibreweb_group:-$env_group}
+            if [[ -z $calibreweb_group ]]; then
+                calibreweb_group=$(id -gn "$calibreweb_user")
+            fi
+            calibreweb_home=$(getent passwd "$calibreweb_user" | cut -d: -f6 || true)
+            if [[ -z $calibreweb_stamp ]]; then
+                # For an older installation or calibre-web.service file, the
+                # updater uses its default in the checkout.
+                calibreweb_stamp=${env_stamp:-$calibreweb_src/scripts/stamp-yt-dlp-update.timer}
+            fi
+        }
+        refresh_calibreweb_account
+
+        # Run pip and yt-dlp in Calibre-Web's venv as the service user, so code
+        # writable by the service cannot later run as root.
+        run_calibreweb() {
+            if [[ $calibreweb_user == root ]]; then
+                "$@"
+            else
+                runuser -u "$calibreweb_user" -- env HOME="${calibreweb_home:-/tmp}" "$@"
+            fi
+        }
+
+        calibreweb_service_active() {
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                pdsm status calibre-web > /dev/null 2>&1
+            else
+                systemctl is-active -q calibre-web
+            fi
+        }
+
+        calibreweb_service_enabled() {
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                [[ -e /usr/local/pdsm/services-enabled/calibre-web ]]
+            else
+                systemctl is-enabled -q calibre-web
+            fi
+        }
+
+        calibreweb_service_do() {
+            local action=$1
+            if [[ $calibreweb_service_manager == pdsm ]]; then
+                echo -e "\e[4mNow running: pdsm $action calibre-web\e[0m\n"
+                pdsm "$action" calibre-web
+            else
+                echo -e "\e[4mNow running: systemctl $action calibre-web\e[0m\n"
+                systemctl "$action" calibre-web
+            fi
+        }
+
+        stop_calibreweb_if_active() {
+            if [[ -z ${calibreweb_was_active:-} ]] && calibreweb_service_active; then
+                calibreweb_was_active=1
+                calibreweb_service_do stop
+            fi
+        }
+
+        chown_calibreweb_venv() {
+            if [[ -d $calibreweb_venv ]]; then
+                # The -h option prevents changing ownership of symlink targets
+                # planted by the service.
+                chown -hR "$calibreweb_user:$calibreweb_group" "$calibreweb_venv"
+            fi
+        }
+
+        # The role installs lb (library) and yt-dlp into the venv. An existing
+        # installation gets the latest library here, with or without -f, and
+        # removes what earlier installations left behind.
+        sync_calibreweb_lb() {
             echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade -c $calibreweb_src/requirements.txt library --prefer-binary --retries 10 --timeout 60\e[0m\n"
-            "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
-                || echo "library could not be upgraded"
-            # Without its timestamp, yt-dlp-updater runs on the next download.
-            rm -f "$calibreweb_src/scripts/stamp-yt-dlp-update.timer"
+            run_calibreweb "$calibreweb_venv/bin/pip" install --upgrade -c "$calibreweb_src/requirements.txt" library --prefer-binary --retries 10 --timeout 60 > /dev/null \
+                || echo "Library could not be upgraded."
+            # Make the timestamp old so yt-dlp-updater runs on the next download.
+            # The role keeps it in the service's state directory.
+            local stamp=$calibreweb_stamp
+            python3 - "$stamp" "$calibreweb_user" "$calibreweb_group" <<'PY'
+import grp
+import os
+import pwd
+import stat
+import sys
+
+path, user, group = sys.argv[1:]
+uid = pwd.getpwnam(user).pw_uid
+gid = grp.getgrnam(group).gr_gid
+fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, 0o644)
+try:
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        raise RuntimeError(f"refusing non-regular timestamp file: {path}")
+    os.fchown(fd, uid, gid)
+    os.fchmod(fd, 0o644)
+    os.utime(fd, ns=(0, 0))
+finally:
+    os.close(fd)
+PY
             # Link lb and yt-dlp for the command line (an lb or yt-dlp the
             # admin put there is kept), then remove pipx's copies.
             for b in lb yt-dlp; do
@@ -148,32 +347,112 @@
                 for p in library xklb; do
                     if pipx list --short 2> /dev/null | grep -q "^$p "; then
                         echo -e "\e[4mNow running: pipx uninstall $p\e[0m\n"
-                        pipx uninstall $p || echo "pipx uninstall $p failed"
+                        pipx uninstall $p || echo "Could not uninstall pipx package $p."
                     fi
                 done
             fi
             echo -e "\e[4mNow running: $calibreweb_venv/bin/yt-dlp --version    # the next download updates it\e[0m\n"
-            "$calibreweb_venv/bin/yt-dlp" --version || true
+            run_calibreweb "$calibreweb_venv/bin/yt-dlp" --version || true
+        }
+
+        if [[ $1 == "-f" || $1 == "--fast" ]]; then
+            # Calibre-Web's scripts/yt-dlp-updater installs the latest yt-dlp
+            # "nightly" release: https://github.com/yt-dlp/yt-dlp-nightly-builds/releases
+            #
+            # 2026-12-07: The venv now lives in .venv; an old install (root
+            # pyvenv.cfg) is migrated by ./runrole --reinstall calibre-web.
+            if [[ ! -x $calibreweb_venv/bin/pip || -f $calibreweb_src/pyvenv.cfg ]]; then
+                calibreweb_preflight_library "$calibreweb_config/$calibreweb_settings_database"
+                cd /opt/iiab/iiab
+                echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web    # move the venv into .venv\e[0m\n"
+                ./runrole --reinstall calibre-web
+                calibreweb_role_ran=1
+            else
+                cd "$calibreweb_src"
+                if [[ $(git branch --show-current) != "master" || $(git status --porcelain --untracked-files=no) != "" ]]; then
+                    echo -e "\n\e[41;1mIn $calibreweb_src: (1) 'git branch' must show the current branch 'master' and (2) 'git status' must show no modified files.\e[0m\n\n"
+                    exit 1
+                fi
+                if calibreweb_service_active; then
+                    calibreweb_was_active=1
+                fi
+                calibreweb_service_do stop
+                echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
+                git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
+                chown_calibreweb_venv
+                echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
+                run_calibreweb "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
+                # For YouTube, yt-dlp needs a JavaScript runtime; Deno is the default:
+                # https://github.com/yt-dlp/yt-dlp/wiki/EJS (no deno for 32-bit armhf)
+                case $(dpkg --print-architecture) in
+                    amd64|arm64)
+                        if [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
+                            echo -e "\e[4mNow running: $calibreweb_venv/bin/pip install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60\e[0m\n"
+                            if run_calibreweb "$calibreweb_venv/bin/pip" install --upgrade deno --prefer-binary --no-cache-dir --retries 10 --timeout 60 > /dev/null && [[ -x $calibreweb_venv/bin/deno ]]; then
+                                if [[ -L /usr/local/bin/deno || ! -e /usr/local/bin/deno ]]; then
+                                    ln -sf "$calibreweb_venv/bin/deno" /usr/local/bin/deno
+                                fi
+                            else
+                                echo -e "\n\e[41;1mDeno could not be installed, so YouTube downloads may fail.\e[0m\n"
+                            fi
+                        fi
+                        ;;
+                esac
+            fi
+        else
+            calibreweb_preflight_library "$calibreweb_config/$calibreweb_settings_database"
+            cd /opt/iiab/iiab
+            echo -e "\n\e[4mNow running: ./runrole --reinstall calibre-web\e[0m\n"
+            ./runrole --reinstall calibre-web
+        fi
+
+        # The runrole command above may have changed the unit's User/Group.
+        refresh_calibreweb_account
+
+        # Do not change the venv while Calibre-Web is running (the normal
+        # runrole branch restarts it before reaching here).
+        stop_calibreweb_if_active
+        # Ensure that the entire environment belongs to the service user before pip runs.
+        chown_calibreweb_venv
+
+        # Run this after the pull so pip follows the new requirements.txt. The
+        # role also creates the venv when runrole ran above.
+        if [[ -x $calibreweb_venv/bin/lb && -x $calibreweb_venv/bin/yt-dlp ]]; then
+            sync_calibreweb_lb
         elif [[ -f $calibreweb_src/scripts/lb-wrapper ]]; then
-            echo -e "\n\e[41;1mlb or yt-dlp NOT FOUND in $calibreweb_venv/bin, pipx's copy (if any) is kept.\e[0m\n"
+            echo -e "\n\e[41;1m'lb' or 'yt-dlp' was not found in $calibreweb_venv/bin; pipx's copy, if any, is kept.\e[0m\n"
         fi
         # Once cps/constants.py sets LB_WRAPPER, Calibre-Web runs the
-        # scripts/lb-wrapper of its checkout.  The old copy is set aside, not
-        # executable, as it may hold an admin's own options -- unless the
-        # service still points to it.
+        # scripts/lb-wrapper from its checkout. The old copy is set aside and
+        # made non-executable because it may contain an admin's own options,
+        # unless the service still points to it.
         if grep -q "^LB_WRAPPER" "$calibreweb_src/cps/constants.py" 2> /dev/null && [[ -e /usr/local/bin/lb-wrapper ]] \
-            && ! systemctl show calibre-web -p Environment | grep -q "LB_WRAPPER=/usr/local/bin/lb-wrapper"; then
+            && { [[ $calibreweb_service_manager == pdsm ]] || ! systemctl show calibre-web -p Environment 2> /dev/null | grep -q "LB_WRAPPER=/usr/local/bin/lb-wrapper"; }; then
             echo -e "\e[4mNow running: mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak\e[0m\n"
             mv /usr/local/bin/lb-wrapper /usr/local/bin/lb-wrapper.bak
-            # chmod would follow a link into the checkout
+            # Skip chmod if it is a link: chmod would follow it into the checkout.
             [[ -L /usr/local/bin/lb-wrapper.bak ]] || chmod a-x /usr/local/bin/lb-wrapper.bak
         fi
-        # Last, as pip changes the venv that Calibre-Web starts from.  Skipped
-        # with 'calibreweb_enabled: False', unless -f stopped it above.
-        if [[ -n $calibreweb_was_active ]] || systemctl is-enabled -q calibre-web; then
-            echo -e "\e[4mNow running: systemctl restart calibre-web\e[0m\n"
-            systemctl restart calibre-web
+        # Restart last because pip changes the venv from which Calibre-Web
+        # starts. Skip this when 'calibreweb_enabled: False', unless -f stopped
+        # it above.
+        if [[ -n $calibreweb_was_active ]] || calibreweb_service_enabled; then
+            calibreweb_service_do restart
         fi
+    fi
+
+    # Update the usb_lib role too, bringing USB mount fixes to existing boxes.
+    # This applies to removable USB storage regardless of where IIAB's main
+    # /library filesystem or boot device is located. Calibre-Web's role
+    # installs the hook that restarts Calibre-Web when a USB drive containing
+    # one of its library folders is unplugged and plugged in again under the
+    # systemd sandbox. With -f, do this only if the Calibre-Web role ran above:
+    # it takes far longer than the rest of 'iiab-update -f' and restarts NGINX.
+    if [[ ( $1 != "-f" && $1 != "--fast" ) || -n ${calibreweb_role_ran:-} ]] \
+        && grep -q 'usb_lib_installed: True' /etc/iiab/iiab_state.yml; then
+        cd /opt/iiab/iiab
+        echo -e "\n\e[4mNow running: ./runrole --reinstall usb_lib\e[0m\n"
+        ./runrole --reinstall usb_lib
     fi
 
     # 2024-07-17: Run Admin Console stanza last for safety -- it failed ~50% of the

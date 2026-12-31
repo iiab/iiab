@@ -1,12 +1,66 @@
+{%- macro sd_escape(value) -%}
+{{ value | string | replace('\\', '\\\\') | replace('"', '\\"') | replace('%', '%%') }}
+{%- endmacro -%}
 [Unit]
 Description=Calibre-Web
+After=network.target
 
 [Service]
 Type=simple
 User={{ calibreweb_user }}
-Environment=TMPDIR=/library/downloads/calibre-web
-ExecStartPre=-/usr/bin/mkdir -p /library/downloads/calibre-web
-ExecStart={{ calibreweb_venv_path }}/bin/python3 {{ calibreweb_exec_path }} -p {{ calibreweb_config }}/{{ calibreweb_settings_database }}
+Group={{ calibreweb_group }}
+# Keep media files world-writable so native Linux USB drives stay usable when
+# moved between systems. Private configuration, state, cache, log, and virtual
+# environment directories are restricted to 0750/0700 by tasks/install.yml.
+UMask=0000
+StateDirectory=calibre-web
+StateDirectoryMode=0750
+LogsDirectory=calibre-web
+LogsDirectoryMode=0750
+CacheDirectory=calibre-web
+CacheDirectoryMode=0750
+RuntimeDirectory=calibre-web
+RuntimeDirectoryMode=0750
+WorkingDirectory={{ sd_escape(calibreweb_state_dir) }}
+EnvironmentFile={{ sd_escape(calibreweb_env_file) }}
+# Recreate the downloads folder if it was deleted before the service starts.
+ExecStartPre=+{{ sd_escape(calibreweb_prestart_script) }} "{{ sd_escape(calibreweb_user) }}" "{{ sd_escape(calibreweb_group) }}"
+ExecStart="{{ sd_escape(calibreweb_venv_path) }}/bin/python3" "{{ sd_escape(calibreweb_exec_path) }}" -p "{{ sd_escape(calibreweb_config) }}/{{ sd_escape(calibreweb_settings_database) }}"
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome={{ calibreweb_protect_home }}
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+# RestrictSUIDSGID=yes makes bubblewrap 0.13.1 (Ubuntu 27.04) fail, so the
+# Ghostscript wrapper falls back to plain gs, which AppArmor then blocks.
+LockPersonality=yes
+SystemCallArchitectures=native
+{% if calibreweb_user != 'root' %}
+CapabilityBoundingSet=
+{% endif %}
+# Grant access to all of /library so uploads and videos can move from downloads
+# into the library by a rename; between two separate ReadWritePaths, this would
+# require a full copy. File ownership still protects everything there that does
+# not belong to Calibre-Web.
+ReadWritePaths="-{{ sd_escape(content_base | realpath) }}"
+{% for folder in calibreweb_library_folders %}
+ReadWritePaths="{{ '-' if not loop.first else '' }}{{ sd_escape(folder) }}"
+{% endfor %}
+ReadWritePaths="{{ sd_escape(calibreweb_config | realpath) }}"
+ReadWritePaths="{{ sd_escape(calibreweb_state_dir | realpath) }}"
+ReadWritePaths="{{ sd_escape(calibreweb_cache_dir | realpath) }}"
+ReadWritePaths="-{{ sd_escape('/library/downloads/calibre-web') }}"
+ReadWritePaths="{{ sd_escape(calibreweb_log_dir | realpath) }}"
+ReadWritePaths="{{ sd_escape(calibreweb_venv_path | realpath) }}"
 
 [Install]
 WantedBy=multi-user.target

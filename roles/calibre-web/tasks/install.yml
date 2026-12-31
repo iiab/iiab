@@ -6,9 +6,36 @@
 # https://github.com/iiab/iiab/tree/master/roles/calibre-web#upgrading
 
 
+# PRoot lacks systemd, so pdsm starts Calibre-Web as root. Use root here too,
+# so the installation, iiab-update, and iiab-diagnostics use the same account.
+- name: Run Calibre-Web as root under PRoot (overridable in local_vars.yml)
+  set_fact:
+    calibreweb_user: root
+    calibreweb_group: root
+  when:
+    - is_proot | default(false)
+    - calibreweb_user == 'calibreweb'
+    - calibreweb_group == 'calibreweb'
+
+
 - name: Record (initial) disk space used
   shell: df -B1 --output=used / | tail -1
   register: df1
+
+
+# A plain string would be iterated one character at a time, and "/" would grant
+# access to the entire system.
+- name: Assert that calibreweb_extra_library_paths is a list of full paths under a top-level folder
+  assert:
+    that:
+      - calibreweb_extra_library_paths is not string
+      - calibreweb_extra_library_paths is not mapping
+      - calibreweb_extra_library_paths is iterable
+      - calibreweb_extra_library_paths | map('string') | map('realpath') | reject('match', '/[^/]+/.') | list | length == 0
+      - calibreweb_extra_library_paths | map('string') | reject('match', '/') | list | length == 0
+      - calibreweb_extra_library_paths | map('string') | map('realpath') | select('match', '^/(etc|usr|bin|sbin|lib|lib64|boot|proc|sys|dev)(/|$)') | list | length == 0
+    fail_msg: "calibreweb_extra_library_paths must be a list of library folders (not system folders), for example ['/media/usb0/books'], in /etc/iiab/local_vars.yml"
+    quiet: yes
 
 
 - name: Stop 'calibre-web' systemd service for safety (RED ERROR CAN BE IGNORED!)
@@ -25,14 +52,73 @@
   changed_when: "'already stopped' not in pdsm_stop.stdout"
   when: is_proot
 
+- name: Ensure that group {{ calibreweb_group }} exists
+  group:
+    name: "{{ calibreweb_group }}"
+    system: yes
+  when: calibreweb_group != 'root'
+
+# Use an account selected by the admin (e.g. iiab-admin) as-is: leave its
+# shell, home folder, and primary group unchanged.
+- name: Look up the {{ calibreweb_user }} account
+  command: getent passwd {{ calibreweb_user }}
+  register: calibreweb_account
+  changed_when: false
+  failed_when: false
+  when: calibreweb_user != 'root'
+
+- name: Create the Calibre-Web system user {{ calibreweb_user }} (no login) if needed
+  user:
+    name: "{{ calibreweb_user }}"
+    comment: Calibre-Web daemon account
+    group: "{{ calibreweb_group }}"
+    home: "{{ calibreweb_state_dir }}"
+    shell: /usr/sbin/nologin
+    system: yes
+    create_home: no
+  when:
+    - calibreweb_user != 'root'
+    - calibreweb_account.rc | default(1) != 0
+
+- name: Find the UID of {{ calibreweb_user }}
+  command: id -u "{{ calibreweb_user }}"
+  register: calibreweb_uid
+  changed_when: false
+
+- name: Find the GID of {{ calibreweb_group }}
+  command: getent group "{{ calibreweb_group }}"
+  register: calibreweb_group_entry
+  changed_when: false
+
+- name: Record the GID of {{ calibreweb_group }}
+  set_fact:
+    calibreweb_gid: "{{ calibreweb_group_entry.stdout.split(':')[2] }}"
+
+- name: Check the groups of {{ calibreweb_user }}
+  command: id -nG "{{ calibreweb_user }}"
+  register: calibreweb_groups
+  changed_when: false
+  when: calibreweb_user != 'root'
+
+- name: Warn if {{ calibreweb_user }} belongs to a privileged group
+  debug:
+    msg: >-
+      WARNING: {{ calibreweb_user }} belongs to privileged group {{ item }}.
+      Calibre-Web inherits that access, so use a dedicated account or remove
+      the group before enabling the service.
+  loop: "{{ (calibreweb_groups.stdout | default('')).split() | intersect(['root', 'sudo', 'admin', 'wheel', 'docker', 'lxd', 'disk']) }}"
+  when: calibreweb_user != 'root'
+
 # Official upstream instructions:
 # apt install python3-pip python3-venv
 # https://github.com/janeczku/calibre-web/wiki/Manual-installation
-- name: "Install packages: imagemagick ffmpeg"
+- name: "Install packages: imagemagick ffmpeg file bubblewrap"
   package:
     name:
       - imagemagick
       - ffmpeg
+      - file    # libmagic, so Calibre-Web recognizes uploaded file types
+      - bubblewrap    # runs Ghostscript in a mount namespace for PDF covers
       #- python3-cryptography    # Was needed on Raspberry Pi OS (SEE iiab/calibre-web#260, janeczku/calibre-web#3183)
       #- python3-netifaces
     state: present
@@ -62,15 +148,30 @@
     state: present
   when: imagemagick6_policy_xml.stat.exists
 
-- name: "Create 2 Calibre-Web folders to store data and config files: {{ calibreweb_home }}, {{ calibreweb_config }} (each set to {{ calibreweb_user }}:{{ apache_user }}, default to 0755)"
+# Ghostscript draws a PDF cover in the TMPDIR configured by
+# calibre-web.service.j2, where the uploaded PDF is also stored. Ubuntu 26.04+
+# enforces an AppArmor profile that excludes Ghostscript from that folder.
+# Leave the system profile unchanged: put a wrapper named gs in Calibre-Web's
+# PATH (see the service template) that runs Ghostscript in a bubblewrap mount
+# namespace with only its input and output files under /tmp, which the stock
+# profile already allows. Use the wrapper on every OS so Ghostscript is
+# sandboxed there too; it falls back to plain gs when bubblewrap cannot run.
+# This also works with an unprivileged service user.
+
+# Ownership and modes are set together later, so FAT/exFAT folders (whose
+# ownership cannot be changed) and symlinked folders are handled correctly.
+
+- name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, /library/downloads/calibre-web, {{ calibreweb_state_dir }}, {{ calibreweb_cache_dir }}, {{ calibreweb_log_dir }}"
   file:
     state: directory
     path: "{{ item }}"
-    owner: "{{ calibreweb_user }}"    # root
-    group: "{{ apache_user }}"        # www-data on debuntu
-  with_items:
+  loop:
     - "{{ calibreweb_home }}"         # /library/calibre-web
     - "{{ calibreweb_config }}"       # /library/calibre-web/config
+    - /library/downloads/calibre-web
+    - "{{ calibreweb_state_dir }}"
+    - "{{ calibreweb_cache_dir }}"
+    - "{{ calibreweb_log_dir }}"
 
 # FYI since May 2021, Calibre-Web (major releases) can be installed with pip:
 # https://pypi.org/project/calibreweb/
@@ -128,6 +229,26 @@
     chdir: "{{ calibreweb_src_path }}"
   when: calibreweb_src.stat.exists
 
+# Because pip runs as the service user, a compromised Calibre-Web cannot plant
+# code in the venv that root later runs. The service user must own the venv first.
+- name: Ensure that {{ calibreweb_user }} owns the virtual environment {{ calibreweb_venv_path }}
+  file:
+    path: "{{ calibreweb_venv_path }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    recurse: yes
+    follow: false
+
+# Ansible runs pip as the service user, whose HOME is this directory.
+- name: Ensure that {{ calibreweb_user }} owns the state folder {{ calibreweb_state_dir }}
+  file:
+    path: "{{ calibreweb_state_dir }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0750"
+
 - name: Download Calibre-Web dependencies from 'requirements.txt' into python3 virtual environment {{ calibreweb_venv_path }}
   pip:
     requirements: "{{ calibreweb_src_path }}/requirements.txt"
@@ -136,6 +257,8 @@
     #virtualenv_command: python3 -m venv --system-site-packages {{ calibreweb_venv_path }}
     virtualenv_command: python3 -m venv {{ calibreweb_venv_path }}
     extra_args: --prefer-binary    # 2023-10-01: Lifesaver when recent wheels (e.g. piwheels.org) are inevitably not yet built!  SEE #3560
+  become: "{{ not is_proot and calibreweb_user != 'root' }}"
+  become_user: "{{ calibreweb_user }}"
 
 # 2023-10-11: RasPiOS Bookworm doc for Python with venv (PEP 668 now enforced!)
 # https://www.raspberrypi.com/documentation/computers/os.html#use-python-on-a-raspberry-pi
@@ -188,6 +311,8 @@
   register: calibreweb_deno
   ignore_errors: True
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout in ['amd64', 'arm64']
+  become: "{{ not is_proot and calibreweb_user != 'root' }}"
+  become_user: "{{ calibreweb_user }}"
 
 - name: Check /usr/local/bin/deno (a deno the admin put there is kept)
   stat:
@@ -209,24 +334,90 @@
     msg: "yt-dlp needs a JavaScript runtime for YouTube: https://github.com/yt-dlp/yt-dlp/wiki/EJS"
   when: calibreweb_lb_wrapper.stat.exists and dpkg_arch.stdout not in ['amd64', 'arm64']
 
-- name: Install /etc/systemd/system/calibre-web.service from template
-  template:
-    src: calibre-web.service.j2
-    dest: /etc/systemd/system/calibre-web.service
+# The calibreweb_config path is inside a folder that the service user owns, so
+# the service could swap it for a link, and root would then chown its target.
+# Check this after pip above, which runs code from the venv as the service user.
+- name: Is {{ calibreweb_config }} a link?
+  stat:
+    path: "{{ calibreweb_config }}"
+  register: calibreweb_config_stat
 
-# proot installs are started by pdsm, not systemd.  Keep its wrapper in sync
-# when an existing install moves to the .venv layout.
+- name: Stop if {{ calibreweb_config }} is a link
+  fail:
+    msg: "{{ calibreweb_config }} is a link to {{ calibreweb_config_stat.stat.lnk_source }}. If you made it, set calibreweb_config to that folder instead. If not, Calibre-Web may have been tampered with."
+  when: calibreweb_config_stat.stat.islnk | default(false)
+
+- name: Create {{ calibreweb_gs_wrapper_dir }} for the Ghostscript wrapper
+  file:
+    path: "{{ calibreweb_gs_wrapper_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install {{ calibreweb_gs_wrapper_dir }}/gs (runs Ghostscript in a bubblewrap mount namespace)
+  copy:
+    src: calibre-web-gs
+    dest: "{{ calibreweb_gs_wrapper_dir }}/gs"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install {{ calibreweb_prestart_script }} (prepares Calibre-Web folders before service start)
+  copy:
+    src: calibre-web-prestart
+    dest: "{{ calibreweb_prestart_script }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Ensure Calibre-Web log files exist and are owned by {{ calibreweb_user }}:{{ calibreweb_group }}
+  file:
+    path: "{{ item }}"
+    state: touch
+    follow: false
+    modification_time: preserve
+    access_time: preserve
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0640"
+  with_items:
+    - "{{ calibreweb_log }}"
+    - "{{ calibreweb_xklb_log }}"
+
+# Keep the timestamp in the service's state directory, outside the read-only
+# checkout. On a fresh install it is old, so the first download checks for a
+# newer yt-dlp immediately instead of waiting 36 hours.
+- name: Ensure that the yt-dlp update timestamp file is owned by {{ calibreweb_user }}
+  file:
+    path: "{{ calibreweb_ytdlp_timestamp }}"
+    state: touch
+    follow: false
+    modification_time: "197001020000.00"
+    access_time: preserve
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0644"
+  when: calibreweb_lb_wrapper.stat.exists
+
+# Use one environment file for systemd, pdsm, and the IIAB maintenance scripts
+# so paths, logs, state, and the service account cannot drift apart.
+- name: Write {{ calibreweb_env_file }} (paths and account shared by systemd, pdsm and IIAB scripts)
+  template:
+    src: calibre-web.env.j2
+    dest: "{{ calibreweb_env_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+
+# PRoot installations are started by pdsm, not systemd. Keep its wrapper in sync
+# when an existing installation moves to the .venv layout; it reads the
+# environment file above.
 - name: Update the pdsm Calibre-Web wrapper for the .venv layout (proot)
   copy:
     src: roles/proot_services/files/pdsm/usr_local_pdsm/services-available/calibre-web
     dest: /usr/local/pdsm/services-available/calibre-web
     mode: "0755"
-  when: is_proot
-
-- name: Ensure log dir exists for Calibre-Web (proot)
-  file:
-    path: "{{ calibreweb_log }}"
-    state: touch
   when: is_proot
 
 - name: Does {{ calibreweb_home }}/metadata.db exist?
@@ -238,9 +429,6 @@
   copy:
     src: "{{ item }}"
     dest: "{{ calibreweb_home }}"     # /library/calibre-web
-    owner: "{{ calibreweb_user }}"    # root
-    group: "{{ apache_user }}"        # www-data on debuntu
-    backup: yes
   with_items:
     - roles/calibre-web/files/metadata.db
     - roles/calibre-web/files/metadata_db_prefs_backup.json
@@ -255,30 +443,382 @@
   copy:
     src: roles/calibre-web/files/app.db
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-    owner: "{{ calibreweb_user }}"     # root
-    group: "{{ apache_user }}"         # www-data on debuntu
-    backup: yes
   when: not appdb.stat.exists
 
-# The shipped app.db says config_calibre_dir=/library/calibre-web. Point it at
+# The shipped app.db sets config_calibre_dir=/library/calibre-web. Point it at
 # calibreweb_home so Calibre-Web serves books from the configured location.
-- name: Set config_calibre_dir in newly provisioned app.db to {{ calibreweb_home }}
+# The log rotates inside calibreweb_log_dir, which the service user owns.
+- name: Set config_calibre_dir and config_logfile in newly provisioned app.db
   command:
     argv:
       - python3
       - -c
-      - "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('UPDATE settings SET config_calibre_dir = ?', (sys.argv[2],)); c.commit()"
+      - "import sqlite3, sys; c = sqlite3.connect(sys.argv[1]); c.execute('UPDATE settings SET config_calibre_dir = ?, config_logfile = ?', (sys.argv[2], sys.argv[3])); c.commit()"
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
       - "{{ calibreweb_home }}"
+      - "{{ calibreweb_log }}"
   when: not appdb.stat.exists
 
-# Keep the proot (pdsm) wrapper's settings DB path in sync with calibreweb_config
-- name: Point the pdsm Calibre-Web wrapper at {{ calibreweb_config }}/{{ calibreweb_settings_database }} (proot)
-  lineinfile:
-    path: /usr/local/pdsm/services-available/calibre-web
-    regexp: '^APP_DB_PATH='
-    line: 'APP_DB_PATH="{{ calibreweb_config }}/{{ calibreweb_settings_database }}"'
-  when: is_proot
+- name: Point config_logfile in an existing app.db at the managed logfile {{ calibreweb_log }}
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import sqlite3, sys
+        c = sqlite3.connect(sys.argv[1])
+        old = c.execute("SELECT config_logfile FROM settings LIMIT 1").fetchone()
+        if old and old[0] and old[0] != sys.argv[2]:
+            c.execute("UPDATE settings SET config_logfile = ?", (sys.argv[2],))
+            c.commit()
+            print(old[0])
+      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+      - "{{ calibreweb_log }}"
+  register: calibreweb_logfile_migrated
+  changed_when: calibreweb_logfile_migrated.stdout | length > 0
+  when: appdb.stat.exists
+
+# CALIBRE_DBPATH places gdrive.db, settings.yaml, the Google credentials, and
+# Gmail's gmail.json in calibreweb_config. Move files that an existing
+# installation left in the checkout without overwriting newer files there.
+- name: Move existing Google Drive and Gmail files from {{ calibreweb_src_path }} to {{ calibreweb_config }}
+  environment:
+    calibreweb_old_dir: "{{ calibreweb_src_path }}"
+    calibreweb_new_dir: "{{ calibreweb_config }}"
+  shell: |
+    set -eu
+    for name in gdrive.db gdrive_credentials settings.yaml client_secrets.json gmail.json; do
+        if [ -e "$calibreweb_old_dir/$name" ] && [ ! -e "$calibreweb_new_dir/$name" ]; then
+            mv -- "$calibreweb_old_dir/$name" "$calibreweb_new_dir/$name"
+            echo "$name"
+        fi
+    done
+  args:
+    executable: /bin/bash
+  register: calibreweb_extra_files_moved
+  changed_when: calibreweb_extra_files_moved.stdout | length > 0
+
+# An admin can point Calibre-Web at a library folder other than calibreweb_home.
+# Give the service access to that folder too (and to its split-books folder).
+# The app.db file belongs to the service user, so its paths are used only for
+# access and are validated. Recursive ownership changes use only the Ansible
+# configuration below, not paths that the application can change.
+- name: Read library folders from {{ calibreweb_config }}/{{ calibreweb_settings_database }}
+  command:
+    argv:
+      - python3
+      - -c
+      - |
+        import os, sqlite3, sys
+        protected = ("/etc", "/usr", "/bin", "/sbin", "/lib", "/lib64", "/boot", "/proc", "/sys", "/dev")
+        db = sqlite3.connect(sys.argv[1])
+        columns = {row[1] for row in db.execute("PRAGMA table_info(settings)")}
+        fields = ["config_calibre_dir"]
+        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+            fields.append("CASE WHEN config_calibre_split THEN config_calibre_split_dir END")
+        row = db.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
+        for path in row or ():
+            if not path:
+                continue
+            if not os.path.isabs(path):
+                print("Ignoring non-absolute library path from app.db: %r" % (path,), file=sys.stderr)
+                continue
+            real = os.path.realpath(path)
+            if any(ord(ch) < 32 or ord(ch) == 127 for ch in real):
+                print("Ignoring library path containing control characters from app.db: %r" % (real,), file=sys.stderr)
+                continue
+            if real == "/" or any(real == p or real.startswith(p + "/") for p in protected):
+                print("Ignoring protected library path from app.db: %s" % real, file=sys.stderr)
+                continue
+            print(real)
+      - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+  register: calibreweb_db_folders
+  changed_when: false
+
+- name: Warn about unusable library paths in app.db
+  debug:
+    msg: "WARNING: {{ item }}"
+  loop: "{{ calibreweb_db_folders.stderr_lines | default([]) }}"
+
+- name: Set extra Calibre-Web library folders
+  set_fact:
+    calibreweb_extra_library_paths_real: >-
+      {{ calibreweb_extra_library_paths | default([]) | map('realpath') | list }}
+
+- name: Set Calibre-Web library folders
+  set_fact:
+    calibreweb_library_folders: >-
+      {{
+        (
+          [calibreweb_home | realpath]
+          + calibreweb_db_folders.stdout_lines
+          + calibreweb_extra_library_paths_real
+        ) | unique | list
+      }}
+
+- name: Check which Calibre-Web library folders exist
+  stat:
+    path: "{{ item }}"
+  loop: "{{ calibreweb_library_folders }}"
+  register: calibreweb_library_stats
+
+- name: Set existing Calibre-Web library folders
+  set_fact:
+    calibreweb_existing_library_folders: >-
+      {{
+        calibreweb_library_stats.results
+        | selectattr('stat.exists')
+        | map(attribute='item')
+        | list
+      }}
+
+- name: Warn about Calibre-Web library folders that do not exist (e.g. a disk that is not mounted)
+  debug:
+    msg: >-
+      WARNING: Calibre-Web library folder {{ item }} does not exist, so its
+      ownership was not changed. If the folder is on a disk, mount it, add the
+      folder to calibreweb_extra_library_paths, and run this role again.
+  loop: "{{ calibreweb_library_folders | difference(calibreweb_existing_library_folders) }}"
+
+# A library at the root of a USB mount exposes the whole drive to
+# ReadWritePaths. An OS or IIAB root must not be used as a library either.
+- name: Check that Calibre-Web library folders are not OS or USB mount roots
+  environment:
+    calibreweb_dir: "{{ item }}"
+  shell: |
+    set -eu
+    if [ -e "$calibreweb_dir/etc/shadow" ] ||
+       [ -e "$calibreweb_dir/@/etc/shadow" ] ||
+       [ -e "$calibreweb_dir/@rootfs/etc/shadow" ] ||
+       [ -e "$calibreweb_dir/timeshift/snapshots" ] ||
+       [ -e "$calibreweb_dir/www/html/upload2usb" ] ||
+       [ -e "$calibreweb_dir/library/www/html/upload2usb" ]; then
+        echo "$calibreweb_dir appears to be an OS or IIAB root (etc/shadow, timeshift/snapshots, www/html/upload2usb, or library/www/html/upload2usb); use a subfolder such as $calibreweb_dir/calibreweb"
+        exit 1
+    fi
+    mountpoint=$(findmnt -n -o TARGET -T "$calibreweb_dir" | tail -n 1)
+    if [ "$mountpoint" = "$calibreweb_dir" ]; then
+        case "$calibreweb_dir" in
+            /media/*)
+                echo "$calibreweb_dir is the root of a USB mount; use a subfolder such as $calibreweb_dir/calibreweb"
+                exit 1
+                ;;
+        esac
+    fi
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_existing_library_folders }}"
+  changed_when: false
+
+# Library ownership is based on calibreweb_home and the trusted
+# calibreweb_extra_library_paths Ansible variable. Paths from app.db remain
+# available for service access but are never recursively chowned as root.
+- name: Set fixed Calibre-Web ownership paths
+  set_fact:
+    calibreweb_ownership_base_paths:
+      - "{{ calibreweb_home | realpath }}"
+      - "{{ calibreweb_state_dir | realpath }}"
+      - "{{ calibreweb_cache_dir | realpath }}"
+      - "{{ calibreweb_log_dir | realpath }}"
+      - "{{ calibreweb_venv_path | realpath }}"
+      - "{{ '/library/downloads/calibre-web' | realpath }}"
+
+# If config is inside calibreweb_home, its owner comes from the recursive
+# change there. Never resolve it as root later: the service user could have
+# swapped it for a link to another folder.
+- name: Set Calibre-Web config ownership paths
+  set_fact:
+    calibreweb_config_ownership_paths: >-
+      {{
+        []
+        if calibreweb_config.startswith(calibreweb_home ~ '/')
+        else [calibreweb_config | realpath]
+      }}
+
+- name: Set existing trusted Calibre-Web library ownership paths
+  set_fact:
+    calibreweb_extra_ownership_paths: >-
+      {{
+        calibreweb_extra_library_paths_real
+        | intersect(calibreweb_existing_library_folders)
+      }}
+
+- name: Set Calibre-Web folder ownership paths
+  set_fact:
+    calibreweb_ownership_paths: >-
+      {{
+        (
+          calibreweb_ownership_base_paths
+          + calibreweb_config_ownership_paths
+          + calibreweb_extra_ownership_paths
+        ) | unique | list
+      }}
+
+- name: Set Calibre-Web writable paths
+  set_fact:
+    calibreweb_writable_paths: >-
+      {{
+        (
+          calibreweb_ownership_paths
+          + calibreweb_existing_library_folders
+        ) | unique | list
+      }}
+
+# chown and chmod fail on vfat/exFAT, so skip them there. The owner is
+# determined by the mount options; a warning below names them if
+# calibreweb_user cannot write. For other disks, try changing the folder's
+# owner once: network or read-only disks may refuse it, while FUSE disks
+# (e.g. mergerfs) may allow it.
+- name: Check which Calibre-Web folders can be chowned
+  environment:
+    calibreweb_path: "{{ item }}"
+    calibreweb_owner: "{{ calibreweb_user }}:{{ calibreweb_group }}"
+    calibreweb_uid_expected: "{{ calibreweb_uid.stdout }}"
+    calibreweb_gid_expected: "{{ calibreweb_gid }}"
+  shell: |
+    real=$(realpath -e -- "$calibreweb_path") || exit 0
+    fs=$(findmnt -n -o FSTYPE -T "$real" | tail -n 1)    # An automounted disk has 2 lines: autofs, then e.g. exfat
+    case "$fs" in
+      vfat|msdos|exfat|ntfs|ntfs3|fuseblk) echo "skip $real"; exit 0 ;;
+    esac
+    was_owned=yes
+    if [ "$(stat -c %u -- "$real")" != "$calibreweb_uid_expected" ] ||
+       [ "$(stat -c %g -- "$real")" != "$calibreweb_gid_expected" ]; then
+      was_owned=no
+    fi
+    if chown -h -- "$calibreweb_owner" "$real" 2>/dev/null; then
+      echo "chown $real"
+      [ "$was_owned" = yes ] || echo "not-owned" >&2
+    else
+      echo "skip $real"
+    fi
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_ownership_paths }}"
+  register: calibreweb_ownership_probe
+  changed_when: "'not-owned' in calibreweb_ownership_probe.stderr"
+
+- name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    recurse: yes
+    follow: false
+  loop: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list }}"
+
+- name: Restrict permissions of private Calibre-Web folders
+  file:
+    path: "{{ item.path | realpath }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {path: /library/downloads/calibre-web, mode: "0750"}
+    - {path: "{{ calibreweb_state_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_log_dir }}", mode: "0750"}
+    - {path: "{{ calibreweb_venv_path }}", mode: "0700"}
+  when: (item.path | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+
+# Do not resolve config through a symlink here. With follow: false, a config
+# folder swapped for a link makes this task fail instead of changing the target.
+- name: Restrict permissions of private Calibre-Web config folder
+  file:
+    path: "{{ calibreweb_config }}"
+    state: directory
+    owner: "{{ calibreweb_user }}"
+    group: "{{ calibreweb_group }}"
+    mode: "0750"
+    follow: false
+  when: >-
+    (
+      (calibreweb_home | realpath)
+      if calibreweb_config.startswith(calibreweb_home ~ '/')
+      else (calibreweb_config | realpath)
+    )
+    in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+
+- name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
+  environment:
+    calibreweb_dir: "{{ item }}"
+    calibreweb_check_user: "{{ calibreweb_user }}"
+  shell: |
+    set -eu
+    if ! runuser -u "$calibreweb_check_user" -- test -w "$calibreweb_dir"; then
+        echo "$calibreweb_dir is not writable by $calibreweb_check_user"
+        exit 1
+    fi
+    for file in "$calibreweb_dir/metadata.db" "$calibreweb_dir/{{ calibreweb_settings_database }}" "$calibreweb_dir/config/{{ calibreweb_settings_database }}"; do
+        if [ -e "$file" ] && ! runuser -u "$calibreweb_check_user" -- test -w "$file"; then
+            echo "$file is not writable by $calibreweb_check_user"
+            exit 1
+        fi
+    done
+  args:
+    executable: /bin/bash
+  loop: "{{ calibreweb_writable_paths }}"
+  register: calibreweb_write_check
+  changed_when: false
+  failed_when: false
+  when: calibreweb_user != 'root'
+
+- name: Warn if {{ calibreweb_user }} cannot write to a Calibre-Web folder
+  debug:
+    msg: >-
+      WARNING: {{ item.stdout | trim }}. Calibre-Web may not start or may be
+      unable to upload or download until this is fixed. On a FAT, exFAT, or
+      NTFS disk, add
+      uid={{ calibreweb_uid.stdout }},gid={{ calibreweb_gid }} (and a umask
+      that lets its owner write, e.g. 0022) to its mount options (e.g. in
+      /etc/fstab), then unmount and mount it again. For a library outside
+      {{ calibreweb_home }}, add it to calibreweb_extra_library_paths. If it is
+      under /home, {{ calibreweb_user }} also needs permission to enter each
+      parent folder, so move the library to /library instead.
+  loop: "{{ calibreweb_write_check.results | default([]) }}"
+  when: item.rc | default(0) != 0
+
+# ProtectHome=yes hides /home and /root, so turn it off if any configured
+# Calibre-Web library or writable path is there, even when it is not mounted.
+- name: Decide whether Calibre-Web needs access to /home or /root
+  set_fact:
+    calibreweb_protect_home: >-
+      {{
+        'no'
+        if (
+          (
+            (calibreweb_library_folders + calibreweb_writable_paths)
+            | unique
+            | select('match', '^/(home|root)(/|$)')
+            | list
+            | length
+          ) > 0
+        )
+        else 'yes'
+      }}
+
+- name: Install /etc/systemd/system/calibre-web.service from template
+  template:
+    src: calibre-web.service.j2
+    dest: /etc/systemd/system/calibre-web.service
+
+- name: Create /etc/usbmount/mount.d if needed (usb_lib may be installed later, or not at all)
+  file:
+    path: /etc/usbmount/mount.d
+    state: directory
+    mode: "0755"
+  when: not is_proot
+
+- name: Install /etc/usbmount/mount.d/80-calibre-web (restarts Calibre-Web when the USB drive with its library is plugged in)
+  copy:
+    src: 80-calibre-web
+    dest: /etc/usbmount/mount.d/80-calibre-web
+    owner: root
+    group: root
+    mode: "0755"
+  when: not is_proot
 
 
 # RECORD Calibre-Web AS INSTALLED

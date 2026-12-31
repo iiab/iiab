@@ -29,6 +29,10 @@ collections — to help students build the best local community library!
 **also lets you add YouTube and Vimeo videos (and local videos, e.g. from
 teachers' phones) to expand your indigenous/local/family learning library!**
 
+In this document, a **library** means a Calibre-Web library folder containing
+``metadata.db`` and its books or videos. It does not mean IIAB's main
+``/library`` filesystem or the device used to boot IIAB.
+
 .. image:: https://www.yankodesign.com/images/design_news/2019/05/221758/luo_beetle_library_8.jpg
 
 🍒 GURU TIPS 🍒
@@ -116,6 +120,75 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
+Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
+Android), pdsm starts it as ``root`` instead because PRoot has no systemd
+sandbox. If you later change **Location of Calibre Database** to another folder
+inside ``/library``, make ``calibreweb`` its owner first (this works without
+Internet too)::
+
+  sudo chown -R calibreweb: /library/mybooks
+
+For a folder elsewhere, run the role again so the service is allowed to write
+to it. This requires an Internet connection; without one, Calibre-Web stays
+stopped::
+
+  cd /opt/iiab/iiab
+  sudo ./runrole --reinstall calibre-web
+
+If the new folder is not already owned by ``calibreweb``, add it to
+``calibreweb_extra_library_paths`` in ``/etc/iiab/local_vars.yml`` first,
+as a list, e.g. ``calibreweb_extra_library_paths: ['/media/usb0/books']`` —
+the role recursively changes the owner of the folders listed there, so list
+only trusted library folders. A library in another user's home folder should
+be moved to ``/library``, because ``calibreweb`` cannot enter it unless each
+parent folder allows access.
+
+When upgrading from an older Calibre-Web that ran as root, a library folder
+other than ``/library/calibre-web`` that is still owned by root is not taken
+over automatically: the role does not recursively change ownership of paths
+selected in Calibre-Web. If uploads to it fail (e.g.
+``attempt to write a readonly database``), either change its ownership to
+``calibreweb`` or add it to
+``calibreweb_extra_library_paths`` and run the role again. The default library
+``/library/calibre-web`` is updated automatically.
+
+On a USB disk, use a subfolder such as ``/media/usb0/calibreweb`` (or
+``/media/usb0/books``) to keep Calibre-Web's files separate from Upload2USB's
+``UPLOADS.*`` folders and from the rest of the drive. The role stops with an
+error if the library is at the root of a USB mount, or if it contains an OS or
+IIAB root (``etc/shadow``, ``timeshift/snapshots``, ``www/html/upload2usb`` or
+``library/www/html/upload2usb``). ``iiab-update`` performs this check first and
+stops with instructions while Calibre-Web continues running. Follow those
+instructions, then run ``sudo iiab-update`` again. If you ran the role yourself
+and this error stopped Calibre-Web, move the library (``metadata.db`` and its
+book folders) into a
+subfolder such as ``/media/usb0/calibreweb``, start it with
+``sudo systemctl start calibre-web``, and select that folder in Calibre-Web.
+Then add it to ``calibreweb_extra_library_paths`` in
+``/etc/iiab/local_vars.yml``::
+
+  calibreweb_extra_library_paths: ['/media/usb0/calibreweb']
+
+and run ``./runrole calibre-web`` from ``/opt/iiab/iiab`` without
+``--reinstall``. The role gives
+``calibreweb`` ownership of the folders listed there, so no separate ``chown``
+is needed. On FAT, exFAT, or NTFS, it skips ownership changes; mount options
+determine access.
+
+For a drive that will be moved between systems, prefer exFAT, FAT32, or NTFS:
+IIAB mounts them with ``umask=0000``, so any local user can read and write
+without ownership being stored on the drive. With
+``usb_lib_writable_sticks`` enabled, native Linux drives are also made
+world-writable after mounting (the mount root is updated immediately and the
+rest recursively in the background), and Calibre-Web creates world-writable
+media files, so the drive stays usable on another system once the background
+update finishes.
+
+Before unmounting a drive that holds a Calibre-Web library, run
+``sudo systemctl stop calibre-web``. Otherwise ``umount`` appears to succeed, but
+the drive stays mounted inside Calibre-Web's sandbox. Once the drive is mounted
+again, run ``sudo systemctl start calibre-web``.
+
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
 its
@@ -132,12 +205,26 @@ You can manage the backend Calibre-Web server with systemd commands like::
   systemctl stop calibre-web
   systemctl restart calibre-web
 
-Run all commands
+Run those systemd commands
 `as root <https://unix.stackexchange.com/questions/3063/how-do-i-run-a-command-as-the-system-administrator-root>`_.
 
-Errors and warnings can be seen if you run::
+Calibre-Web's key and certificate settings and ports below 1024 require root
+access that the ``calibreweb`` user does not have. Configure them in NGINX
+instead (IIAB's NGINX serves plain HTTP on port 80 by default).
+
+``lb``, ``yt-dlp``, and ``deno`` execute code from Calibre-Web's virtual
+environment, which the service user can modify. Avoid running them with
+``sudo``. Run them as ``calibreweb`` instead, or use ``sudo iiab-update`` to
+upgrade them. For example::
+
+  sudo -u calibreweb yt-dlp --version
+
+View errors and warnings with::
 
   journalctl -u calibre-web
+
+Calibre-Web's own logs are in ``/var/log/calibre-web/calibre-web.log`` and
+``/var/log/calibre-web/xklb.log``.
 
 Log verbosity level can be
 `adjusted <https://github.com/janeczku/calibre-web/wiki/Configuration#logfile-configuration>`_
@@ -162,6 +249,15 @@ introduced in July 2024.
 
 But first: back up your content **and** configuration settings, as outlined
 above!
+
+During a normal ``iiab-update``, IIAB reruns the ``usb_lib`` role whenever it
+is installed, whether or not a Calibre-Web library is stored on removable USB
+storage. This brings USB mount fixes to existing boxes, including a
+Calibre-Web library in a subfolder such as ``/media/usb0/calibreweb``. It is
+independent of where IIAB's main ``/library`` filesystem is stored or which
+device boots IIAB. Calibre-Web's role installs the hook that restarts
+Calibre-Web whenever the USB drive containing one of its library folders is
+plugged in again.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your

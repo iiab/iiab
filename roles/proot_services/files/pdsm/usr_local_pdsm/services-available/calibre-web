@@ -6,14 +6,22 @@ PDSM_COMMON="/usr/local/pdsm/lib/pdsm-common.sh"
 
 SERVICE_NAME="calibre-web"
 
+CALIBREWEB_ENV_FILE="/etc/default/calibre-web"
+if [ -r "$CALIBREWEB_ENV_FILE" ]; then
+  set -a
+  . "$CALIBREWEB_ENV_FILE"
+  set +a
+fi
+
 CPS_FILE="cps.py"
-# Keep these paths in sync with calibreweb_src_path and calibreweb_venv_path
-# in roles/calibre-web/defaults/main.yml.
-PYTHON_BIN="/usr/local/calibre-web-py3/.venv/bin/python3"
-APP_PATH="/usr/local/calibre-web-py3/cps.py"
-APP_DB_PATH="/library/calibre-web/config/app.db"
-LOG_DIR="/var/log"
-LOG_FILE="$LOG_DIR/calibre-web.log"
+# These defaults match roles/calibre-web/defaults/main.yml if the role has not
+# yet written the shared environment file.
+PYTHON_BIN="${CALIBREWEB_VENV_PATH:-/usr/local/calibre-web-py3/.venv}/bin/python3"
+APP_PATH="${CALIBREWEB_EXEC_PATH:-/usr/local/calibre-web-py3/cps.py}"
+APP_DB_PATH="${CALIBREWEB_CONFIG:-/library/calibre-web/config}/${CALIBREWEB_SETTINGS_DATABASE:-app.db}"
+APP_CONFIG_DIR="${APP_DB_PATH%/*}"
+LOG_DIR="${CALIBREWEB_LOG_DIR:-/var/log/calibre-web}"
+LOG_FILE="${CALIBREWEB_LOG:-$LOG_DIR/calibre-web.log}"
 
 running() {
   # NOTE: if `ps aux | grep $CPS_FILE` shows nothing, this should fail too.
@@ -30,8 +38,13 @@ start() {
   require_service "nginx"
 
   echo "[pdsm:$SERVICE_NAME] starting..."
+  mkdir -p "$LOG_DIR"
+  if [ -x "${CALIBREWEB_PRESTART_SCRIPT:-}" ]; then
+    "$CALIBREWEB_PRESTART_SCRIPT" "${CALIBREWEB_USER:-root}" "${CALIBREWEB_GROUP:-root}" || true
+  fi
   # Start Calibre-Web in background
-  "$PYTHON_BIN" "$APP_PATH" -p "$APP_DB_PATH" >>"$LOG_FILE" 2>&1 &
+  CALIBRE_DBPATH="${CALIBRE_DBPATH:-$APP_CONFIG_DIR}" \
+    "$PYTHON_BIN" "$APP_PATH" -p "$APP_DB_PATH" >>"$LOG_FILE" 2>&1 &
 
   # Small wait loop so 'start' only returns when it's actually alive
   for i in $(seq 1 "$PDSM_START_TIMEOUT"); do
