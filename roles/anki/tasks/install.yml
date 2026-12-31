@@ -2,10 +2,13 @@
   shell: df -B1 --output=used / | tail -1
   register: df1
 
-- name: Stop 'anki' systemd service for safety (RED ERROR CAN BE IGNORED!)
+- name: Stop 'anki' and 'anki-web' systemd services for safety (RED ERROR CAN BE IGNORED!)
   systemd:
-    name: anki
+    name: "{{ item }}"
     state: stopped
+  loop:
+    - anki
+    - anki-web
   ignore_errors: True
 
 - name: "Install package: python3-venv"
@@ -21,6 +24,30 @@
     owner: "{{ anki_user }}"
     group: "{{ apache_user }}"
 
+- name: Create Anki web UI data directory {{ anki_web_home }}
+  file:
+    path: "{{ anki_web_home }}"
+    state: directory
+    owner: "{{ anki_user }}"
+    group: "{{ apache_user }}"
+    mode: "0750"
+
+- name: Create Anki web UI code directory {{ anki_web_root }}
+  file:
+    path: "{{ anki_web_root }}"
+    state: directory
+    owner: "{{ anki_user }}"
+    group: "{{ apache_user }}"
+    mode: "0755"
+
+- name: Install Anki web UI into {{ anki_web_root }}/anki_web
+  copy:
+    src: anki_web
+    dest: "{{ anki_web_root }}"
+    owner: "{{ anki_user }}"
+    group: "{{ apache_user }}"
+    mode: preserve
+
 - name: Does {{ anki_venv }} exist?
   stat:
     path: "{{ anki_venv }}"
@@ -32,13 +59,15 @@
     state: absent
   when: anki_venv_dir.stat.exists and not anki_venv_dir.stat.isdir
 
-- name: "pip install 4 packages into virtual environment: {{ anki_venv }}"
+- name: "pip install Anki and web UI packages into virtual environment: {{ anki_venv }}"
   pip:
     name:
       - pip
       - setuptools
       - wheel
       - "{{ anki_package_spec }}"
+      - flask
+      - waitress
     virtualenv: "{{ anki_venv }}"
     virtualenv_command: python3 -m venv "{{ anki_venv }}"
     extra_args: "--no-cache-dir --prefer-binary"
@@ -47,6 +76,11 @@
   template:
     src: anki.service.j2
     dest: /etc/systemd/system/anki.service
+
+- name: Install /etc/systemd/system/anki-web.service from template
+  template:
+    src: anki-web.service.j2
+    dest: /etc/systemd/system/anki-web.service
 
 
 # RECORD Anki AS INSTALLED
