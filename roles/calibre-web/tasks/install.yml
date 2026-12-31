@@ -65,20 +65,6 @@
     - calibreweb_user != 'root'
     - calibreweb_account.rc | default(1) != 0
 
-- name: Find the UID of {{ calibreweb_user }}
-  command: id -u "{{ calibreweb_user }}"
-  register: calibreweb_uid
-  changed_when: false
-
-- name: Find the GID of {{ calibreweb_group }}
-  command: getent group "{{ calibreweb_group }}"
-  register: calibreweb_group_entry
-  changed_when: false
-
-- name: Record the GID of {{ calibreweb_group }}
-  set_fact:
-    calibreweb_gid: "{{ calibreweb_group_entry.stdout.split(':')[2] }}"
-
 - name: Check the groups of {{ calibreweb_user }}
   command: id -nG "{{ calibreweb_user }}"
   register: calibreweb_groups
@@ -143,8 +129,8 @@
 # sandboxed there too; it falls back to plain gs when bubblewrap cannot run.
 # This also works with an unprivileged service user.
 
-# Ownership and modes are set together later, so FAT/exFAT folders (whose
-# ownership cannot be changed) and symlinked folders are handled correctly.
+# Ownership and modes are set together later, after pip has run as the service
+# user.
 
 - name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, {{ calibreweb_downloads_dir }}, {{ calibreweb_state_dir }}, {{ calibreweb_cache_dir }}, {{ calibreweb_log_dir }}"
   file:
@@ -481,49 +467,6 @@
       - "{{ calibreweb_venv_path | realpath }}"
       - "{{ calibreweb_downloads_dir | realpath }}"
 
-# chown and chmod fail on vfat/exFAT, so skip them there. The owner is
-# determined by the mount options; a warning below names them if
-# calibreweb_user cannot write. For other disks, try changing the folder's
-# owner once: network or read-only disks may refuse it, while FUSE disks
-# (e.g. mergerfs) may allow it.
-- name: Check which Calibre-Web folders can be chowned
-  environment:
-    calibreweb_path: "{{ item }}"
-    calibreweb_owner: "{{ calibreweb_user }}:{{ calibreweb_group }}"
-    calibreweb_uid_expected: "{{ calibreweb_uid.stdout }}"
-    calibreweb_gid_expected: "{{ calibreweb_gid }}"
-  shell: |
-    real=$(realpath -e -- "$calibreweb_path") || exit 0
-    fs=$(findmnt -n -o FSTYPE -T "$real" | tail -n 1)    # An automounted disk has 2 lines: autofs, then e.g. exfat
-    case "$fs" in
-      vfat|msdos|exfat|ntfs|ntfs3|fuseblk) echo "skip $real"; exit 0 ;;
-    esac
-    was_owned=yes
-    if [ "$(stat -c %u -- "$real")" != "$calibreweb_uid_expected" ] ||
-       [ "$(stat -c %g -- "$real")" != "$calibreweb_gid_expected" ]; then
-      was_owned=no
-    fi
-    if chown -h -- "$calibreweb_owner" "$real" 2>/dev/null; then
-      echo "chown $real"
-      [ "$was_owned" = yes ] || echo "not-owned" >&2
-    else
-      echo "skip $real"
-    fi
-  args:
-    executable: /bin/bash
-  loop: "{{ calibreweb_ownership_paths }}"
-  register: calibreweb_ownership_probe
-  changed_when: "'not-owned' in calibreweb_ownership_probe.stderr"
-
-- name: Collect Calibre-Web folders whose ownership can be changed
-  set_fact:
-    calibreweb_owned_paths: "{{
-      calibreweb_ownership_probe.results
-      | map(attribute='stdout')
-      | select('match', '^chown ')
-      | map('regex_replace', '^chown ', '')
-      | list }}"
-
 - name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
   file:
     path: "{{ item }}"
@@ -532,7 +475,7 @@
     group: "{{ calibreweb_group }}"
     recurse: yes
     follow: false
-  loop: "{{ calibreweb_owned_paths }}"
+  loop: "{{ calibreweb_ownership_paths }}"
 
 - name: Restrict permissions of private Calibre-Web folders
   file:
@@ -547,7 +490,6 @@
     - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_log_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_venv_path }}", mode: "0700"}
-  when: (item.path | realpath) in calibreweb_owned_paths
 
 # Do not resolve config through a symlink here. With follow: false, a config
 # folder swapped for a link makes this task fail instead of changing the target.
@@ -559,7 +501,6 @@
     group: "{{ calibreweb_group }}"
     mode: "0750"
     follow: false
-  when: (calibreweb_home | realpath) in calibreweb_owned_paths
 
 - name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
   environment:
@@ -589,13 +530,11 @@
   debug:
     msg: >-
       WARNING: {{ item.stdout | trim }}. Calibre-Web may not start or may be
-      unable to upload or download until this is fixed. On a FAT, exFAT, or
-      NTFS disk, add
-      uid={{ calibreweb_uid.stdout }},gid={{ calibreweb_gid }} (and a umask
-      that lets its owner write, e.g. 0022) to its mount options (e.g. in
-      /etc/fstab), then unmount and mount it again. If it is under /home,
-      {{ calibreweb_user }} also needs permission to enter each parent folder,
-      so move it to /library instead.
+      unable to upload or download until this is fixed. Check the ownership
+      and permissions of {{ content_base }} and its parent folders. If it is
+      under /home, {{ calibreweb_user }} also needs permission to enter each
+      parent folder, so move content_base (for example to /library) or grant
+      access.
   loop: "{{ calibreweb_write_check.results | default([]) }}"
   when: item.rc | default(0) != 0
 
@@ -619,23 +558,6 @@
   template:
     src: calibre-web.service.j2
     dest: /etc/systemd/system/calibre-web.service
-
-- name: Create /etc/usbmount/mount.d if needed (usb_lib may be installed later, or not at all)
-  file:
-    path: /etc/usbmount/mount.d
-    state: directory
-    mode: "0755"
-  when: not is_proot
-
-- name: Install /etc/usbmount/mount.d/80-calibre-web (restarts Calibre-Web when the USB drive with its library is plugged in)
-  copy:
-    src: 80-calibre-web
-    dest: /etc/usbmount/mount.d/80-calibre-web
-    owner: root
-    group: root
-    mode: "0755"
-  when: not is_proot
-
 
 # RECORD Calibre-Web AS INSTALLED
 

@@ -17,18 +17,15 @@ content_base=${CALIBREWEB_CONTENT_BASE:-/library}
 root=${CALIBREWEB_DOWNLOADS_DIR:-$content_base/downloads/calibre-web}
 root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
 content_base_real=$(readlink -f -- "$content_base" 2>/dev/null || printf '%s' "$content_base")
-euid=$(id -u)
 if ! command -v bwrap >/dev/null 2>&1 ||
    ! bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp -- true >/dev/null 2>&1; then
     logger -t calibre-web-gs "bubblewrap sandbox unavailable; running Ghostscript without it" 2>/dev/null || true
     exec /usr/bin/gs "$@"
 fi
 tmp=$(mktemp -d /tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
-scratch=""
 outstage=""
 cleanup() {
     [ -n "$outstage" ] && rm -rf -- "$outstage"
-    [ -n "$scratch" ] && rm -rf -- "$scratch"
     rm -rf -- "$tmp"
 }
 trap cleanup EXIT
@@ -69,16 +66,6 @@ newargs=()
 if [ "$rewrite_out" = 1 ]; then
     outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
     chmod 700 "$outstage"
-    # AppArmor's /tmp rule applies only to files owned by the user running gs.
-    # On a FAT disk mounted with uid=1000, files in the temp folder belong to
-    # someone else, so stage there and put the result back afterwards.
-    if [ "$(stat -c %u -- "$outstage" 2>/dev/null)" != "$euid" ]; then
-        rm -rf -- "$outstage"
-        scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
-        outstage="$scratch/out"
-        mkdir -p "$outstage" || exit 1
-        chmod 700 "$scratch" "$outstage"
-    fi
     binds+=(--bind "$outstage" "$tmp/out")
     base=${orig_outarg##*/}
     newargs+=("-sOutputFile=$tmp/out/$base")
@@ -86,7 +73,7 @@ fi
 
 n=0
 stage_input() {
-    local p=$1 candidate src
+    local p=$1 candidate
     candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
     if [ -z "$candidate" ] || [ ! -f "$candidate" ]; then
         return 1
@@ -96,17 +83,9 @@ stage_input() {
     if [ "$rewrite_out" != 1 ] && ! in_root "$candidate"; then
         return 1
     fi
-    src=$candidate
-    if [ "$(stat -c %u -- "$src" 2>/dev/null)" != "$euid" ]; then
-        [ -n "$scratch" ] || scratch=$(mktemp -d /var/tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
-        chmod 700 "$scratch"
-        cp -- "$src" "$scratch/in$n" || exit 1
-        src="$scratch/in$n"
-        chmod 600 "$src" 2>/dev/null || true
-    fi
     : > "$tmp/in$n" || exit 1
     chmod 600 "$tmp/in$n"
-    binds+=(--ro-bind "$src" "$tmp/in$n")
+    binds+=(--ro-bind "$candidate" "$tmp/in$n")
     newargs+=("-f$tmp/in$n")
     n=$((n+1))
     return 0
