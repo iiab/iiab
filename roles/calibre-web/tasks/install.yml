@@ -398,11 +398,11 @@
 
 - name: Provision/Copy both default metadata files (metadata.db, metadata_db_prefs_backup.json) into {{ calibreweb_home }} IF metadata.db did not exist
   copy:
-    src: "{{ calibreweb_src_path }}/defaults/{{ item }}"
+    src: "{{ item }}"
     dest: "{{ calibreweb_home }}"     # /library/calibre-web
-  loop:
-    - metadata.db
-    - metadata_db_prefs_backup.json
+  with_items:
+    - roles/calibre-web/files/metadata.db
+    - roles/calibre-web/files/metadata_db_prefs_backup.json
   when: not metadatadb.stat.exists
 
 - name: Does {{ calibreweb_config }}/{{ calibreweb_settings_database }} exist?
@@ -412,25 +412,45 @@
 
 - name: Provision/Copy default admin settings to {{ calibreweb_config }}/{{ calibreweb_settings_database }} IF it did not exist
   copy:
-    src: "{{ calibreweb_src_path }}/defaults/app.db"
+    src: roles/calibre-web/files/app.db
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
   when: not appdb.stat.exists
 
-# The shipped app.db uses the default /library/calibre-web location. Keep every
-# app.db pointed at calibreweb_home, including when content_base is customized,
-# not a folder previously chosen in Calibre-Web. The log rotates inside
-# calibreweb_log_dir, which the service user owns.
-- name: Point config_calibre_dir and config_logfile in app.db at fixed locations
+# The shipped app.db sets config_calibre_dir=/library/calibre-web. Keep every
+# app.db pointed at the fixed calibreweb_home library, not a folder previously
+# chosen in Calibre-Web, and keep split book files inside it. The log rotates
+# inside calibreweb_log_dir, which the service user owns.
+- name: Point config_calibre_dir, config_logfile and split settings in app.db at fixed locations
   command:
     argv:
       - python3
-      - "{{ calibreweb_src_path }}/scripts/iiab_appdb.py"
-      - configure
-      - --db
+      - -c
+      - |
+        import sqlite3, sys
+        db, library, logfile = sys.argv[1:]
+        c = sqlite3.connect(db)
+        columns = {row[1] for row in c.execute("PRAGMA table_info(settings)")}
+        fields = ["config_calibre_dir", "config_logfile"]
+        if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
+            fields += ["config_calibre_split", "config_calibre_split_dir"]
+        old = c.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
+        if not old:
+            sys.exit(0)
+        changed = []
+        if old[0] != library:
+            c.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+            changed.append(old[0] or "")
+        if old[1] and old[1] != logfile:
+            c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
+            changed.append(old[1])
+        if len(old) == 4 and (old[2] or old[3]):
+            c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
+            changed.append("split")
+        if changed:
+            c.commit()
+            print("\n".join(changed))
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
-      - --library
       - "{{ calibreweb_home }}"
-      - --logfile
       - "{{ calibreweb_log }}"
   register: calibreweb_appdb_updated
   changed_when: calibreweb_appdb_updated.stdout | length > 0
