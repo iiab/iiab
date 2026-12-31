@@ -209,7 +209,7 @@ those settings before running the role again.
 If an older installation selected another Calibre-Web library folder in the
 web interface (stored in ``app.db``), move its ``metadata.db`` and book
 folders to ``{{ content_base }}/calibre-web`` before upgrading. The role now
-points ``app.db`` at that fixed folder and turns off split book folders.
+points ``app.db`` at that fixed folder.
 
 If ``/library`` is on a separate USB drive, make sure it is connected before
 running the role or ``iiab-update``. If it is inserted after boot, reboot the
