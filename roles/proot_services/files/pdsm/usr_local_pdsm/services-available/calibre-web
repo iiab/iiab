@@ -7,25 +7,24 @@ PDSM_COMMON="/usr/local/pdsm/lib/pdsm-common.sh"
 SERVICE_NAME="calibre-web"
 
 CALIBREWEB_ENV_FILE="/etc/default/calibre-web"
-if [ -r "$CALIBREWEB_ENV_FILE" ]; then
-  set -a
-  . "$CALIBREWEB_ENV_FILE"
-  set +a
+if [ ! -r "$CALIBREWEB_ENV_FILE" ]; then
+  echo "[pdsm:$SERVICE_NAME] missing $CALIBREWEB_ENV_FILE" >&2
+  exit 1
 fi
+set -a
+. "$CALIBREWEB_ENV_FILE"
+set +a
 
-CPS_FILE="cps.py"
-# These defaults match roles/calibre-web/defaults/main.yml if the role has not
-# yet written the shared environment file.
-PYTHON_BIN="${CALIBREWEB_VENV_PATH:-/usr/local/calibre-web-py3/.venv}/bin/python3"
-APP_PATH="${CALIBREWEB_EXEC_PATH:-/usr/local/calibre-web-py3/cps.py}"
-APP_DB_PATH="${CALIBREWEB_CONFIG:-/library/calibre-web/config}/${CALIBREWEB_SETTINGS_DATABASE:-app.db}"
-APP_CONFIG_DIR="${APP_DB_PATH%/*}"
-LOG_DIR="${CALIBREWEB_LOG_DIR:-/var/log/calibre-web}"
-LOG_FILE="${CALIBREWEB_LOG:-$LOG_DIR/calibre-web.log}"
+PYTHON_BIN="${CALIBREWEB_VENV_PATH:?}/bin/python3"
+APP_PATH="${CALIBREWEB_EXEC_PATH:?}"
+APP_DB_PATH="${CALIBREWEB_CONFIG:?}/${CALIBREWEB_SETTINGS_DATABASE:?}"
+APP_CONFIG_DIR="${CALIBREWEB_CONFIG:?}"
+LOG_DIR="${CALIBREWEB_LOG_DIR:?}"
+LOG_FILE="${CALIBREWEB_LOG:?}"
 
 running() {
-  # NOTE: if `ps aux | grep $CPS_FILE` shows nothing, this should fail too.
-  pgrep -f $APP_PATH >/dev/null 2>&1
+  # NOTE: if `ps aux | grep $APP_PATH` shows nothing, this should fail too.
+  pgrep -f "$APP_PATH" >/dev/null 2>&1
 }
 
 start() {
@@ -40,10 +39,10 @@ start() {
   echo "[pdsm:$SERVICE_NAME] starting..."
   mkdir -p "$LOG_DIR"
   if [ -x "${CALIBREWEB_PRESTART_SCRIPT:-}" ]; then
-    "$CALIBREWEB_PRESTART_SCRIPT" "${CALIBREWEB_USER:-root}" "${CALIBREWEB_GROUP:-root}" || true
+    "$CALIBREWEB_PRESTART_SCRIPT" "${CALIBREWEB_USER:?}" "${CALIBREWEB_GROUP:?}"
   fi
   # Start Calibre-Web in background
-  CALIBRE_DBPATH="${CALIBRE_DBPATH:-$APP_CONFIG_DIR}" \
+  CALIBRE_DBPATH="$APP_CONFIG_DIR" \
     "$PYTHON_BIN" "$APP_PATH" -p "$APP_DB_PATH" >>"$LOG_FILE" 2>&1 &
 
   # Small wait loop so 'start' only returns when it's actually alive
