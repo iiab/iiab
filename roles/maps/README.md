@@ -57,7 +57,7 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
 
 See `vector` and `satellite` [here](https://github.com/iiab/iiab/blob/master/roles/maps/MAPS_CATALOG_DETAILS.md) for all valid values.
 
-*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) other than IIAB Satellite zoom levels 0-6, which is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/):*
+*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) with the exception of IIAB Satellite zoom levels 0-6 which is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). To use this option and avoid the NonCommercial license on the worldwide map, use the following setting:*
 
   ```
   maps_satellite_zoom: 6-iiab
