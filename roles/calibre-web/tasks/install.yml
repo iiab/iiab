@@ -419,41 +419,78 @@
 # The shipped app.db sets config_calibre_dir=/library/calibre-web. Keep every
 # app.db pointed at the fixed calibreweb_home library, not a folder previously
 # chosen in Calibre-Web, and keep split book files inside it. The log rotates
-# inside calibreweb_log_dir, which the service user owns.
-- name: Point config_calibre_dir, config_logfile and split settings in app.db at fixed locations
+# inside calibreweb_log_dir, which the service user owns. This step also:
+# - sets the port NGINX uses, as Calibre-Web reads it from app.db, not from
+#   CALIBRE_PORT, once app.db exists;
+# - clears a Calibre programs folder that lacks them, e.g. when Calibre is not
+#   installed, as Calibre-Web then refuses to save Basic Configuration;
+# - removes the session signing key that IIAB's app.db shipped with, the same
+#   (and public) on every box. Calibre-Web makes a new one when it starts, so
+#   everyone logs in again once.
+- name: Point config_calibre_dir, config_logfile, config_port and split settings in app.db at fixed values
   command:
     argv:
       - python3
       - -c
       - |
-        import sqlite3, sys
-        db, library, logfile = sys.argv[1:]
+        import hashlib, os, sqlite3, sys
+        db, library, logfile, port = sys.argv[1:]
         c = sqlite3.connect(db)
-        columns = {row[1] for row in c.execute("PRAGMA table_info(settings)")}
+        tables = {row[0] for row in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        columns = {row[1] for row in c.execute("PRAGMA table_info(settings)")} if "settings" in tables else set()
         fields = ["config_calibre_dir", "config_logfile"]
         if {"config_calibre_split", "config_calibre_split_dir"} <= columns:
             fields += ["config_calibre_split", "config_calibre_split_dir"]
-        old = c.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone()
-        if not old:
-            sys.exit(0)
+        old = c.execute("SELECT " + ", ".join(fields) + " FROM settings LIMIT 1").fetchone() if columns else None
         changed = []
-        if old[0] != library:
-            c.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
-            changed.append(old[0] or "")
-        if old[1] and old[1] != logfile:
-            c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
-            changed.append(old[1])
-        if len(old) == 4 and (old[2] or old[3]):
-            c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
-            changed.append("split")
+        if old:
+            if old[0] != library:
+                c.execute("UPDATE settings SET config_calibre_dir = ?", (library,))
+                changed.append("WARNING: Calibre-Web now uses the library in %s, instead of %s" % (library, old[0] or "(none)"))
+            if old[1] and old[1] != logfile:
+                c.execute("UPDATE settings SET config_logfile = ?", (logfile,))
+                changed.append("Log file: %s, instead of %s" % (logfile, old[1]))
+            if len(old) == 4 and (old[2] or old[3]):
+                c.execute("UPDATE settings SET config_calibre_split = 0, config_calibre_split_dir = NULL")
+                if old[3]:
+                    changed.append("WARNING: Calibre-Web now looks for book files in %s, instead of %s" % (library, old[3]))
+            if "config_port" in columns and c.execute("UPDATE settings SET config_port = ? WHERE config_port IS NOT ?", (port, port)).rowcount:
+                changed.append("Port: %s" % port)
+            if "config_binariesdir" in columns:
+                programs = c.execute("SELECT config_binariesdir FROM settings").fetchone()[0]
+                converter = c.execute("SELECT config_converterpath FROM settings").fetchone()[0] if "config_converterpath" in columns else None
+                missing = None
+                if programs:
+                    if not os.path.exists(os.path.join(programs, "ebook-convert")):
+                        missing = programs
+                elif converter and not os.path.exists(converter):
+                    missing = converter
+                if missing:
+                    c.execute("UPDATE settings SET config_binariesdir = '', config_converterpath = ''")
+                    changed.append("Calibre's programs are not in %s: setting cleared" % missing)
+        if "flask_settings" in tables:
+            for rowid, key in c.execute("SELECT rowid, flask_session_key FROM flask_settings").fetchall():
+                if key and hashlib.sha256(key if isinstance(key, bytes) else key.encode()).hexdigest() == "bae9b1444fd5b18f9f19b2c53ab89758fef02698ab0180980a586486d591928e":
+                    c.execute("DELETE FROM flask_settings WHERE rowid = ?", (rowid,))
+                    if "user_session" in tables:
+                        c.execute("DELETE FROM user_session")
+                    changed.append("Public session signing key removed: everyone needs to log in again")
         if changed:
             c.commit()
             print("\n".join(changed))
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
       - "{{ calibreweb_home }}"
       - "{{ calibreweb_log }}"
+      - "{{ calibreweb_port | int }}"
   register: calibreweb_appdb_updated
   changed_when: calibreweb_appdb_updated.stdout | length > 0
+
+- name: WARNING if Calibre-Web's books were in another folder until now
+  debug:
+    msg:
+      - "{{ calibreweb_appdb_updated.stdout_lines | select('match', 'WARNING') | list | join('\n') }}"
+      - "Nothing was moved or deleted. To get the books back: stop calibre-web, move metadata.db and the book folders into {{ calibreweb_home }}, then run: cd {{ iiab_dir | default('/opt/iiab/iiab') }}; sudo ./runrole --reinstall calibre-web"
+  when: "'WARNING' in calibreweb_appdb_updated.stdout"
 
 # CALIBRE_DBPATH places gdrive.db, settings.yaml, the Google credentials, and
 # Gmail's gmail.json in calibreweb_config. Move files that an existing
