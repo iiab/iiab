@@ -125,6 +125,14 @@ Calibre-Web's library, metadata and configuration folder is fixed at
 ``calibreweb_home``, ``calibreweb_config`` and Calibre-Web's **Location of
 Calibre Database** cannot be changed.
 
+IIAB's ``content_base`` (``/library`` by default) can still be changed in
+``/etc/iiab/local_vars.yml``, for example to another disk mounted at
+``/srv/iiab/library``. The location of ``/library`` must be on a Linux native
+filesystem (such as ext4, btrfs, xfs, or f2fs). FAT, exFAT, and NTFS are not
+supported for ``content_base`` / ``/library`` because Calibre-Web relies on
+Unix ownership and file modes. Since the Calibre-Web library is fixed under
+``content_base``, it is always on that Linux native filesystem too.
+
 Keep the device containing ``/library`` connected when the machine boots. If it
 is inserted after boot, reboot before starting services: Kiwix, the web menu,
 Calibre-Web and other IIAB services all depend on ``/library`` being mounted
@@ -132,8 +140,7 @@ when they start.
 
 Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
 Android), pdsm starts it as ``root`` instead because PRoot has no systemd
-sandbox. On a FAT, exFAT, or NTFS filesystem, ownership cannot be changed; set
-mount options such as ``uid=`` and ``gid=`` so ``calibreweb`` can write.
+sandbox.
 
 Before unmounting the ``/library`` drive, stop services that use it, including
 Calibre-Web. Otherwise ``umount`` can appear to succeed while a service still
@@ -189,8 +196,9 @@ useful list of ~42 `Calibre-Web dependencies <https://github.com/janeczku/calibr
 Back Up Everything
 ------------------
 
-Please back up the entire folder ``/library/calibre-web`` before upgrading —
-as it contains your Calibre-Web content **and** configuration settings!
+Please back up the entire folder ``{{ content_base }}/calibre-web`` (by default
+``/library/calibre-web``) before upgrading — as it contains your Calibre-Web
+content **and** configuration settings!
 
 Upgrading
 ---------

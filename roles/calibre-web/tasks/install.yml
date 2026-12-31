@@ -146,14 +146,14 @@
 # Ownership and modes are set together later, so FAT/exFAT folders (whose
 # ownership cannot be changed) and symlinked folders are handled correctly.
 
-- name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, /library/downloads/calibre-web, {{ calibreweb_state_dir }}, {{ calibreweb_cache_dir }}, {{ calibreweb_log_dir }}"
+- name: "Create Calibre-Web folders: {{ calibreweb_home }}, {{ calibreweb_config }}, {{ calibreweb_downloads_dir }}, {{ calibreweb_state_dir }}, {{ calibreweb_cache_dir }}, {{ calibreweb_log_dir }}"
   file:
     state: directory
     path: "{{ item }}"
   loop:
     - "{{ calibreweb_home }}"         # /library/calibre-web
     - "{{ calibreweb_config }}"       # /library/calibre-web/config
-    - /library/downloads/calibre-web
+    - "{{ calibreweb_downloads_dir }}"
     - "{{ calibreweb_state_dir }}"
     - "{{ calibreweb_cache_dir }}"
     - "{{ calibreweb_log_dir }}"
@@ -430,10 +430,10 @@
     dest: "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
   when: not appdb.stat.exists
 
-# The shipped app.db sets config_calibre_dir=/library/calibre-web. Keep every
-# app.db pointed at the fixed calibreweb_home library, not a folder previously
-# chosen in Calibre-Web. The log rotates inside calibreweb_log_dir, which the
-# service user owns.
+# The shipped app.db uses the default /library/calibre-web location. Keep every
+# app.db pointed at calibreweb_home, including when content_base is customized,
+# not a folder previously chosen in Calibre-Web. The log rotates inside
+# calibreweb_log_dir, which the service user owns.
 - name: Point config_calibre_dir and config_logfile in app.db at fixed locations
   command:
     argv:
@@ -442,6 +442,10 @@
       - configure
       - --db
       - "{{ calibreweb_config }}/{{ calibreweb_settings_database }}"
+      - --library
+      - "{{ calibreweb_home }}"
+      - --logfile
+      - "{{ calibreweb_log }}"
   register: calibreweb_appdb_updated
   changed_when: calibreweb_appdb_updated.stdout | length > 0
 
@@ -475,7 +479,7 @@
       - "{{ calibreweb_cache_dir | realpath }}"
       - "{{ calibreweb_log_dir | realpath }}"
       - "{{ calibreweb_venv_path | realpath }}"
-      - "{{ '/library/downloads/calibre-web' | realpath }}"
+      - "{{ calibreweb_downloads_dir | realpath }}"
 
 # chown and chmod fail on vfat/exFAT, so skip them there. The owner is
 # determined by the mount options; a warning below names them if
@@ -538,7 +542,7 @@
     group: "{{ calibreweb_group }}"
     mode: "{{ item.mode }}"
   loop:
-    - {path: /library/downloads/calibre-web, mode: "0750"}
+    - {path: "{{ calibreweb_downloads_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_state_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_log_dir }}", mode: "0750"}

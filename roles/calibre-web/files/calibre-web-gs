@@ -2,7 +2,7 @@
 # Ghostscript wrapper for Calibre-Web.
 # Ubuntu 26.04+ confines /usr/bin/gs with the AppArmor profile
 # /etc/apparmor.d/gs. The profile allows /tmp but not Calibre-Web's temporary
-# folder, /library/downloads/calibre-web, where ImageMagick stores the uploaded
+# download folder, where ImageMagick stores the uploaded
 # PDF and asks Ghostscript to write pages. Rather than changing the system-wide
 # profile, run Ghostscript in a bubblewrap sandbox with only its input files
 # (read-only) and output folder under /tmp, which the stock profile already
@@ -13,9 +13,10 @@
 # unprivileged service user, including under the systemd sandbox.
 set -uo pipefail
 
-root=/library/downloads/calibre-web
+content_base=${CALIBREWEB_CONTENT_BASE:-/library}
+root=${CALIBREWEB_DOWNLOADS_DIR:-$content_base/downloads/calibre-web}
 root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
-library_real=$(readlink -f -- /library 2>/dev/null || printf /library)
+content_base_real=$(readlink -f -- "$content_base" 2>/dev/null || printf '%s' "$content_base")
 euid=$(id -u)
 if ! command -v bwrap >/dev/null 2>&1 ||
    ! bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp -- true >/dev/null 2>&1; then
@@ -162,7 +163,7 @@ done
 # required files above. --unshare-all also removes its network access.
 # There is no --proc: /proc is hidden too, and gs does not need it.
 hides=()
-for d in /library /home /root /srv /media /mnt /opt /proc /var/tmp /var/log /var/lib/calibre-web "$library_real" "$root_real"; do
+for d in "$content_base" "$content_base_real" /home /root /srv /media /mnt /opt /proc /var/tmp /var/log /var/lib/calibre-web "$root_real"; do
     [ "$d" != / ] && [ -d "$d" ] && [ ! -L "$d" ] && hides+=(--tmpfs "$d")
 done
 
