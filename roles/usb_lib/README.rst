@@ -16,12 +16,12 @@ As of September 2025, automount is handled by usbmount: (`devmon included with u
 
 Technical Details:
 
-* USB sticks and drives must use one of the filesystems listed under
-  ``FILESYSTEMS=`` in ``/etc/usbmount/usbmount.conf``. These are specified
-  around line 17 of
-  `/opt/iiab/iiab/roles/usb_lib/files/usbmount/usbmount.conf <https://github.com/iiab/iiab/blob/master/roles/usb_lib/files/usbmount/usbmount.conf#L17>`_.
-  ``iiab-update`` replaces that file, so keep a copy of any changes you make
-  to it.
+* USB sticks / drives shared by USB_LIB must be formatted with one of: vfat,
+  exfat, ntfs, ext2, ext3, ext4, btrfs, xfs, f2fs, or hfsplus. This applies
+  only to removable USB media; IIAB's ``content_base`` (``/library``) must use
+  a native Linux filesystem (ext2, ext3, ext4, btrfs, xfs, or f2fs), not FAT,
+  exFAT, or NTFS. ``iiab-update`` replaces ``/etc/usbmount/usbmount.conf``, so
+  keep a copy of any changes you make to it.
 
 * If your IIAB was built on a Graphical Desktop OS (instead of a headless OS, like Raspberry Pi OS Lite), USB sticks could otherwise be mounted twice, once by usbmount and once by the desktop. The role's udev rule sets ``UDISKS_AUTO=0`` so udisks2 (formerly storaged) and desktops using it do not auto-mount USB filesystems. If your desktop still auto-mounts USB sticks, disable its automount function in order to use the "Upload to USB" functionality, which allows students to upload their work to your USB stick. (A stick that something else has already mounted is skipped by usbmount, so http://box/usb would not show it either.) (`Issue #4066 <https://github.com/iiab/iiab/issues/4066>`_)
 
