@@ -511,6 +511,15 @@
   register: calibreweb_ownership_probe
   changed_when: "'not-owned' in calibreweb_ownership_probe.stderr"
 
+- name: Collect Calibre-Web folders whose ownership can be changed
+  set_fact:
+    calibreweb_owned_paths: "{{
+      calibreweb_ownership_probe.results
+      | map(attribute='stdout')
+      | select('match', '^chown ')
+      | map('regex_replace', '^chown ', '')
+      | list }}"
+
 - name: Give {{ calibreweb_user }} ownership of Calibre-Web folders and files
   file:
     path: "{{ item }}"
@@ -519,7 +528,7 @@
     group: "{{ calibreweb_group }}"
     recurse: yes
     follow: false
-  loop: "{{ calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list }}"
+  loop: "{{ calibreweb_owned_paths }}"
 
 - name: Restrict permissions of private Calibre-Web folders
   file:
@@ -534,7 +543,7 @@
     - {path: "{{ calibreweb_cache_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_log_dir }}", mode: "0750"}
     - {path: "{{ calibreweb_venv_path }}", mode: "0700"}
-  when: (item.path | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+  when: (item.path | realpath) in calibreweb_owned_paths
 
 # Do not resolve config through a symlink here. With follow: false, a config
 # folder swapped for a link makes this task fail instead of changing the target.
@@ -546,7 +555,7 @@
     group: "{{ calibreweb_group }}"
     mode: "0750"
     follow: false
-  when: (calibreweb_home | realpath) in (calibreweb_ownership_probe.results | map(attribute='stdout') | select('match', '^chown ') | map('regex_replace', '^chown ', '') | list)
+  when: (calibreweb_home | realpath) in calibreweb_owned_paths
 
 - name: Check that {{ calibreweb_user }} can write to Calibre-Web folders
   environment:
