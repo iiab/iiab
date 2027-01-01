@@ -259,6 +259,26 @@ PY
                 calibreweb_service_do stop
                 echo -e "\e[4mNow running: git pull https://github.com/iiab/calibre-web --no-rebase --no-edit\e[0m\n"
                 git pull https://github.com/iiab/calibre-web --no-rebase --no-edit
+                # Apply the same app.db settings and migrations as the role, so
+                # a fast update also repairs the library path and split-folder
+                # settings.
+                calibreweb_content_base=$(read_calibreweb_env CALIBREWEB_CONTENT_BASE)
+                calibreweb_content_base=${calibreweb_content_base:-/library}
+                calibreweb_config=$(read_calibreweb_env CALIBREWEB_CONFIG)
+                calibreweb_config=${calibreweb_config:-$calibreweb_content_base/calibre-web/config}
+                calibreweb_settings_database=$(read_calibreweb_env CALIBREWEB_SETTINGS_DATABASE)
+                calibreweb_settings_database=${calibreweb_settings_database:-app.db}
+                calibreweb_log=$(read_calibreweb_env CALIBREWEB_LOG)
+                calibreweb_log=${calibreweb_log:-/var/log/calibre-web/calibre-web.log}
+                calibreweb_appdb=$calibreweb_config/$calibreweb_settings_database
+                if [[ -f $calibreweb_src/scripts/iiab_appdb.py && -f $calibreweb_appdb ]]; then
+                    echo -e "\e[4mNow running: python3 $calibreweb_src/scripts/iiab_appdb.py configure --db $calibreweb_appdb\e[0m\n"
+                    python3 "$calibreweb_src/scripts/iiab_appdb.py" configure \
+                        --db "$calibreweb_appdb" \
+                        --library "$calibreweb_content_base/calibre-web" \
+                        --logfile "$calibreweb_log" \
+                        || echo -e "\e[33mCalibre-Web's app.db could not be updated. Run 'sudo iiab-update' to see why.\e[0m"
+                fi
                 chown_calibreweb_venv
                 echo -e "\n\e[4mNow running: $calibreweb_venv/bin/pip install -r requirements.txt --prefer-binary --retries 10 --timeout 60\e[0m\n"
                 run_calibreweb "$calibreweb_venv/bin/pip" install -r requirements.txt --prefer-binary --retries 10 --timeout 60 > /dev/null
