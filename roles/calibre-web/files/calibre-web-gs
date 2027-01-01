@@ -1,0 +1,163 @@
+#!/bin/bash
+# Ghostscript wrapper for Calibre-Web.
+# Ubuntu 26.04+ confines /usr/bin/gs with the AppArmor profile
+# /etc/apparmor.d/gs. The profile allows /tmp but not Calibre-Web's temporary
+# download folder, where ImageMagick stores the uploaded
+# PDF and asks Ghostscript to write pages. Rather than changing the system-wide
+# profile, run Ghostscript in a bubblewrap sandbox with only its input files
+# (read-only) and output folder under /tmp, which the stock profile already
+# allows. Other files in the temporary folder remain hidden from Ghostscript,
+# and the rest of the system continues using the unmodified AppArmor profile.
+# Use the wrapper on every OS, including those without an AppArmor profile, and
+# fall back to plain gs when bubblewrap cannot run. It works with Calibre-Web's
+# unprivileged service user, including under the systemd sandbox.
+set -uo pipefail
+
+content_base=${CALIBREWEB_CONTENT_BASE:-/library}
+root=${CALIBREWEB_DOWNLOADS_DIR:-$content_base/downloads/calibre-web}
+root_real=$(readlink -f -- "$root" 2>/dev/null || printf '%s' "$root")
+content_base_real=$(readlink -f -- "$content_base" 2>/dev/null || printf '%s' "$content_base")
+if ! command -v bwrap >/dev/null 2>&1 ||
+   ! bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp -- true >/dev/null 2>&1; then
+    logger -t calibre-web-gs "bubblewrap sandbox unavailable; running Ghostscript without it" 2>/dev/null || true
+    exec /usr/bin/gs "$@"
+fi
+tmp=$(mktemp -d /tmp/calibre-web-gs.XXXXXXXXXX) || exit 1
+outstage=""
+cleanup() {
+    [ -n "$outstage" ] && rm -rf -- "$outstage"
+    rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+mkdir -p "$tmp/out" || exit 1
+chmod 700 "$tmp" "$tmp/out"
+
+in_root() {
+    case "$1" in
+        "$root"|"$root"/*|"$root_real"|"$root_real"/*) return 0 ;;
+    esac
+    return 1
+}
+
+orig_outarg=""
+orig_outdir=""
+rewrite_out=0
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            p=${a#-sOutputFile=}
+            if [[ "$p" == "$root"/* || "$p" == "$root_real"/* ]]; then
+                dir=${p%/*}
+                real=$(readlink -f -- "$dir" 2>/dev/null) || real=""
+                if [ -n "$real" ] && in_root "$real"; then
+                    orig_outarg=$p
+                    orig_outdir=$dir
+                    rewrite_out=1
+                fi
+            fi
+            ;;
+    esac
+done
+
+binds=()
+newargs=()
+if [ "$rewrite_out" = 1 ]; then
+    outstage=$(mktemp -d "$root/.calibre-web-gs.XXXXXXXXXX") || exit 1
+    chmod 700 "$outstage"
+    binds+=(--bind "$outstage" "$tmp/out")
+    base=${orig_outarg##*/}
+    newargs+=("-sOutputFile=$tmp/out/$base")
+fi
+
+n=0
+stage_input() {
+    local p=$1 candidate
+    candidate=$(readlink -f -- "$p" 2>/dev/null) || candidate=""
+    if [ -z "$candidate" ] || [ ! -f "$candidate" ]; then
+        return 1
+    fi
+    # A PDF added to an existing book is already in the library, which is hidden
+    # below. Pass it in too whenever the sandbox is used for the output.
+    if [ "$rewrite_out" != 1 ] && ! in_root "$candidate"; then
+        return 1
+    fi
+    : > "$tmp/in$n" || exit 1
+    chmod 600 "$tmp/in$n"
+    binds+=(--ro-bind "$candidate" "$tmp/in$n")
+    newargs+=("-f$tmp/in$n")
+    n=$((n+1))
+    return 0
+}
+for ((i=0; i<${#args[@]}; i++)); do
+    a=${args[i]}
+    case "$a" in
+        -sOutputFile=*)
+            if [ "$rewrite_out" = 1 ]; then
+                case "${a#-sOutputFile=}" in
+                    "$root"/*|"$root_real"/*) continue ;;
+                esac
+            fi
+            newargs+=("$a")
+            ;;
+        -f)
+            if [ $((i+1)) -lt ${#args[@]} ]; then
+                next=${args[i+1]}
+                if [ "$next" != "-" ] && stage_input "$next"; then
+                    i=$((i+1))
+                else
+                    newargs+=("$a" "$next")
+                    i=$((i+1))
+                fi
+            else
+                newargs+=("$a")
+            fi
+            ;;
+        -f*)
+            p=${a#-f}
+            if [ -n "$p" ] && [ "$p" != "-" ] && stage_input "$p"; then
+                :
+            else
+                newargs+=("$a")
+            fi
+            ;;
+        -*)
+            newargs+=("$a")
+            ;;
+        *)
+            if [ -n "$a" ] && stage_input "$a"; then
+                :
+            else
+                newargs+=("$a")
+            fi
+            ;;
+    esac
+done
+
+# If no files are bound, Ghostscript can access the files itself.
+[ ${#binds[@]} -gt 0 ] || { cleanup; exec /usr/bin/gs "$@"; }
+
+# Hide the rest of Calibre-Web's data from Ghostscript after mounting the
+# required files above. --unshare-all also removes its network access.
+# There is no --proc: /proc is hidden too, and gs does not need it.
+hides=()
+for d in "$content_base" "$content_base_real" /home /root /srv /media /mnt /opt /proc /var/tmp /var/log /var/lib/calibre-web "$root_real"; do
+    [ "$d" != / ] && [ -d "$d" ] && [ ! -L "$d" ] && hides+=(--tmpfs "$d")
+done
+
+bwrap --unshare-all --die-with-parent --ro-bind / / --dev /dev --tmpfs /tmp \
+    --setenv TMPDIR /tmp \
+    "${binds[@]}" "${hides[@]}" \
+    -- /usr/bin/gs "${newargs[@]}"
+rc=$?
+
+if [ "$rc" = 0 ] && [ "$rewrite_out" = 1 ]; then
+    # Move only the pages that ImageMagick requested, such as magick-XXXX%d.
+    shopt -s nullglob
+    for f in "$outstage/${base%%%*}"*; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        mv -f -- "$f" "$orig_outdir/" 2>/dev/null || rc=92
+    done
+fi
+exit "$rc"

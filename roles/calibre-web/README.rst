@@ -29,6 +29,10 @@ collections — to help students build the best local community library!
 **also lets you add YouTube and Vimeo videos (and local videos, e.g. from
 teachers' phones) to expand your indigenous/local/family learning library!**
 
+In this document, a **library** means a Calibre-Web library folder containing
+``metadata.db`` and its books or videos. It does not mean IIAB's main
+``/library`` filesystem or the device used to boot IIAB.
+
 .. image:: https://www.yankodesign.com/images/design_news/2019/05/221758/luo_beetle_library_8.jpg
 
 🍒 GURU TIPS 🍒
@@ -116,6 +120,33 @@ See also::
 
   /library/calibre-web/metadata_db_prefs_backup.json
 
+Calibre-Web's library, metadata and configuration folder is fixed at
+``{{ content_base }}/calibre-web`` (``/library/calibre-web`` by default), so
+``calibreweb_home``, ``calibreweb_config`` and Calibre-Web's **Location of
+Calibre Database** cannot be changed.
+
+IIAB's ``content_base`` (``/library`` by default) can still be changed in
+``/etc/iiab/local_vars.yml``, for example to another disk mounted at
+``/srv/iiab/library``. The location of ``/library`` must be on a Linux native
+filesystem (such as ext4, btrfs, xfs, or f2fs). FAT, exFAT, and NTFS are not
+supported for ``content_base`` / ``/library`` because Calibre-Web relies on
+Unix ownership and file modes. Since the Calibre-Web library is fixed under
+``content_base``, it is always on that Linux native filesystem too.
+
+Keep the device containing ``/library`` connected when the machine boots. If it
+is inserted after boot, reboot before starting services: Kiwix, the web menu,
+Calibre-Web and other IIAB services all depend on ``/library`` being mounted
+when they start.
+
+Calibre-Web runs as an unprivileged ``calibreweb`` user. On PRoot (e.g.
+Android), pdsm starts it as ``root`` instead because PRoot has no systemd
+sandbox.
+
+Before unmounting the ``/library`` drive, stop services that use it, including
+Calibre-Web. Otherwise ``umount`` can appear to succeed while a service still
+holds the drive in its sandbox. After reconnecting the drive, reboot before
+using IIAB again.
+
 Finally, take note of Calibre-Web's
 `FAQ <https://github.com/janeczku/calibre-web/wiki/FAQ>`_ and official docs on
 its
@@ -132,12 +163,26 @@ You can manage the backend Calibre-Web server with systemd commands like::
   systemctl stop calibre-web
   systemctl restart calibre-web
 
-Run all commands
+Run those systemd commands
 `as root <https://unix.stackexchange.com/questions/3063/how-do-i-run-a-command-as-the-system-administrator-root>`_.
 
-Errors and warnings can be seen if you run::
+Calibre-Web's key and certificate settings and ports below 1024 require root
+access that the ``calibreweb`` user does not have. Configure them in NGINX
+instead (IIAB's NGINX serves plain HTTP on port 80 by default).
+
+``lb``, ``yt-dlp``, and ``deno`` execute code from Calibre-Web's virtual
+environment, which the service user can modify. Avoid running them with
+``sudo``. Run them as ``calibreweb`` instead, or use ``sudo iiab-update`` to
+upgrade them. For example::
+
+  sudo -u calibreweb yt-dlp --version
+
+View errors and warnings with::
 
   journalctl -u calibre-web
+
+Calibre-Web's own logs are in ``/var/log/calibre-web/calibre-web.log`` and
+``/var/log/calibre-web/xklb.log``.
 
 Log verbosity level can be
 `adjusted <https://github.com/janeczku/calibre-web/wiki/Configuration#logfile-configuration>`_
@@ -151,8 +196,9 @@ useful list of ~42 `Calibre-Web dependencies <https://github.com/janeczku/calibr
 Back Up Everything
 ------------------
 
-Please back up the entire folder ``/library/calibre-web`` before upgrading —
-as it contains your Calibre-Web content **and** configuration settings!
+Please back up the entire folder ``{{ content_base }}/calibre-web`` (by default
+``/library/calibre-web``) before upgrading — as it contains your Calibre-Web
+content **and** configuration settings!
 
 Upgrading
 ---------
@@ -162,6 +208,21 @@ introduced in July 2024.
 
 But first: back up your content **and** configuration settings, as outlined
 above!
+
+If an older ``/etc/iiab/local_vars.yml`` sets ``calibreweb_home`` or
+``calibreweb_config`` to another path, the role stops before changing
+anything. Stop Calibre-Web (``sudo systemctl stop calibre-web``), move that
+folder to ``{{ content_base }}/calibre-web``, remove those settings, then run
+``sudo iiab-update`` again.
+
+If an older installation selected another Calibre-Web library folder in the
+web interface (stored in ``app.db``), move its ``metadata.db`` and book
+folders to ``{{ content_base }}/calibre-web`` before upgrading. The role now
+points ``app.db`` at that fixed folder.
+
+If ``/library`` is on a separate USB drive, make sure it is connected before
+running the role or ``iiab-update``. If it is inserted after boot, reboot the
+machine before starting services.
 
 **Conversely if you're sure you want to fully reset your Calibre-Web settings,
 and remove all existing e-book/video/media metadata — then move your

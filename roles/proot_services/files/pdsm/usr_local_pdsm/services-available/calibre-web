@@ -6,18 +6,31 @@ PDSM_COMMON="/usr/local/pdsm/lib/pdsm-common.sh"
 
 SERVICE_NAME="calibre-web"
 
-CPS_FILE="cps.py"
-# Keep these paths in sync with calibreweb_src_path and calibreweb_venv_path
-# in roles/calibre-web/defaults/main.yml.
-PYTHON_BIN="/usr/local/calibre-web-py3/.venv/bin/python3"
-APP_PATH="/usr/local/calibre-web-py3/cps.py"
-APP_DB_PATH="/library/calibre-web/config/app.db"
-LOG_DIR="/var/log"
-LOG_FILE="$LOG_DIR/calibre-web.log"
+CALIBREWEB_ENV_FILE="/etc/default/calibre-web"
+if [ ! -r "$CALIBREWEB_ENV_FILE" ]; then
+  # On a first install, the calibre-web role runs "pdsm stop calibre-web" long
+  # before it writes this file: nothing is running yet, so that is no error.
+  case "$1" in
+    stop) echo "[pdsm:$SERVICE_NAME] already stopped"; exit 0 ;;
+    status) echo "[pdsm:$SERVICE_NAME] not running"; exit 3 ;;
+  esac
+  echo "[pdsm:$SERVICE_NAME] missing $CALIBREWEB_ENV_FILE" >&2
+  exit 1
+fi
+set -a
+. "$CALIBREWEB_ENV_FILE"
+set +a
+
+PYTHON_BIN="${CALIBREWEB_VENV_PATH:?}/bin/python3"
+APP_PATH="${CALIBREWEB_EXEC_PATH:?}"
+APP_DB_PATH="${CALIBREWEB_CONFIG:?}/${CALIBREWEB_SETTINGS_DATABASE:?}"
+APP_CONFIG_DIR="${CALIBREWEB_CONFIG:?}"
+LOG_DIR="${CALIBREWEB_LOG_DIR:?}"
+LOG_FILE="${CALIBREWEB_LOG:?}"
 
 running() {
-  # NOTE: if `ps aux | grep $CPS_FILE` shows nothing, this should fail too.
-  pgrep -f $APP_PATH >/dev/null 2>&1
+  # NOTE: if `ps aux | grep $APP_PATH` shows nothing, this should fail too.
+  pgrep -f "$APP_PATH" >/dev/null 2>&1
 }
 
 start() {
@@ -30,8 +43,13 @@ start() {
   require_service "nginx"
 
   echo "[pdsm:$SERVICE_NAME] starting..."
+  mkdir -p "$LOG_DIR"
+  if [ -x "${CALIBREWEB_PRESTART_SCRIPT:-}" ]; then
+    "$CALIBREWEB_PRESTART_SCRIPT" "${CALIBREWEB_USER:?}" "${CALIBREWEB_GROUP:?}"
+  fi
   # Start Calibre-Web in background
-  "$PYTHON_BIN" "$APP_PATH" -p "$APP_DB_PATH" >>"$LOG_FILE" 2>&1 &
+  CALIBRE_DBPATH="$APP_CONFIG_DIR" \
+    "$PYTHON_BIN" "$APP_PATH" -p "$APP_DB_PATH" >>"$LOG_FILE" 2>&1 &
 
   # Small wait loop so 'start' only returns when it's actually alive
   for i in $(seq 1 "$PDSM_START_TIMEOUT"); do

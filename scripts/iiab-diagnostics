@@ -254,12 +254,49 @@ cat_cmd 'node -v' 'Node.js version'
 cat_cmd 'npm -v' 'npm version'
 cat_cmd 'sudo journalctl -u nginx -n 20' 'nginx error log'
 cat_cmd '/opt/iiab/kiwix/bin/kiwix-serve --version' 'kiwix-tools'
-cat_cmd 'cd /usr/local/calibre-web-py3; sudo git log --graph --oneline --decorate | head -50' 'Calibre-Web version'
-cat_cmd 'sudo lb --version' 'xklb version'
-cat_cmd 'sudo yt-dlp --version' 'yt-dlp version'
-cat_cmd 'systemctl status calibre-web' 'Is Calibre-Web running?'
-cat_cmd 'sudo journalctl -u calibre-web | tail -100' 'Calibre-Web systemd log'
-cat_tail /var/log/calibre-web.log 100
+calibreweb_env=/etc/default/calibre-web
+calibreweb_env_value() {
+    local key=$1
+    [[ -r $calibreweb_env ]] || return 0
+    (
+        # shellcheck disable=SC1090
+        . "$calibreweb_env"
+        printf '%s' "${!key-}"
+    )
+}
+calibreweb_src=$(calibreweb_env_value CALIBREWEB_SRC_PATH)
+calibreweb_src=${calibreweb_src:-/usr/local/calibre-web-py3}
+cat_cmd "cd $calibreweb_src; sudo git log --graph --oneline --decorate | head -50" 'Calibre-Web version'
+calibreweb_manager=$(calibreweb_env_value CALIBREWEB_SERVICE_MANAGER)
+if [[ -z $calibreweb_manager ]]; then
+    if [[ ! -d /run/systemd/system ]] && command -v pdsm > /dev/null; then
+        calibreweb_manager=pdsm
+    else
+        calibreweb_manager=systemd
+    fi
+fi
+if [[ $calibreweb_manager == systemd ]]; then
+    calibreweb_user=$(systemctl show -p User --value calibre-web 2> /dev/null || true)
+else
+    calibreweb_user=
+fi
+calibreweb_user=${calibreweb_user:-$(calibreweb_env_value CALIBREWEB_USER)}
+calibreweb_user=${calibreweb_user:-root}
+cat_cmd "sudo runuser -u $calibreweb_user -- lb --version" 'xklb version'
+cat_cmd "sudo runuser -u $calibreweb_user -- yt-dlp --version" 'yt-dlp version'
+if [[ $calibreweb_manager == pdsm ]]; then
+    cat_cmd 'pdsm status calibre-web' 'Is Calibre-Web running?'
+else
+    cat_cmd 'systemctl status calibre-web' 'Is Calibre-Web running?'
+    cat_cmd 'sudo journalctl -u calibre-web | tail -100' 'Calibre-Web systemd log'
+fi
+calibreweb_log=$(calibreweb_env_value CALIBREWEB_LOG)
+calibreweb_log=${calibreweb_log:-/var/log/calibre-web/calibre-web.log}
+calibreweb_xklb_log=$(calibreweb_env_value CALIBREWEB_XKLB_LOG)
+calibreweb_xklb_log=${calibreweb_xklb_log:-/var/log/calibre-web/xklb.log}
+cat_tail "$calibreweb_log" 100    # Needs 'sudo iiab-diagnostics'
+cat_tail "$calibreweb_xklb_log" 300
+cat_tail /var/log/calibre-web.log 100    # Legacy path, used until: ./runrole --reinstall calibre-web
 cat_tail /var/log/xklb.log 300
 cat_cmd 'sudo journalctl -t IIAB-CMDSRV' 'Admin Console CMDSRV log'
 #cat_cmd 'ansible localhost -m setup 2>/dev/null' 'All Ansible facts'    # For cleaner scraping of Ansible vars, consider "./runrole all-vars /tmp/all-ansible-vars" ~70 lines above?

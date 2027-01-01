@@ -3,19 +3,25 @@
 # calibreweb_install: False
 # calibreweb_enabled: False
 
-# calibreweb_port: 8083       # PORT VARIABLE HAS NO EFFECT (as of January 2019)
+# calibreweb_port: 8083       # Calibre-Web's default listening port
 
 # calibreweb_url1: /books     # For SHORT URL http://box/books  (English)
 # calibreweb_url2: /libros    # For SHORT URL http://box/libros (Spanish)
 # calibreweb_url3: /livres    # For SHORT URL http://box/livres (French)
 
-# calibreweb_home: "{{ content_base }}/calibre-web"    # /library/calibre-web for books, metadata.db & config/app.db
+# Fixed under content_base (not a local_vars setting), so config is always
+# inside calibreweb_home. content_base may point elsewhere on a Linux native
+# filesystem (e.g. /srv/iiab/library).
+calibreweb_home: "{{ content_base }}/calibre-web"    # /library/calibre-web for books, metadata.db & config/app.db
+calibreweb_downloads_dir: "{{ content_base }}/downloads/calibre-web"
 
 # All above are set in: github.com/iiab/iiab/blob/master/vars/default_vars.yml
 # If nec, change them by editing /etc/iiab/local_vars.yml prior to installing!
 
-calibreweb_repo_url: https://github.com/iiab/calibre-web    # Or use upstream: https://github.com/janeczku/calibre-web
-calibreweb_version: master    # WAS: master, 0.6.4, 0.6.5, 0.6.6, 0.6.7, 0.6.8, 0.6.9
+calibreweb_repo_url: https://github.com/iiab/calibre-web    # Upstream janeczku/calibre-web lacks defaults/ & scripts/iiab_appdb.py, which this role needs
+# Temporary: build against https://github.com/iiab/calibre-web/pull/433
+# until that PR merges. Switch back to master right before merging.
+calibreweb_version: refs/pull/433/head    # WAS: master, 0.6.4, 0.6.5, 0.6.6, 0.6.7, 0.6.8, 0.6.9
 
 # Python 3.13+ writes its own .gitignore into the venv.  Keep the venv in the
 # ignored .venv subdirectory so it cannot replace the checkout's .gitignore.
@@ -33,18 +39,30 @@ calibreweb_src_wipe: False
 
 # Config files (in reality just app.db) put in:
 calibreweb_config: "{{ calibreweb_home }}/config"
-calibreweb_log: /var/log/calibre-web.log
+calibreweb_log_dir: /var/log/calibre-web
+calibreweb_log: "{{ calibreweb_log_dir }}/calibre-web.log"
+calibreweb_xklb_log: "{{ calibreweb_log_dir }}/xklb.log"
+calibreweb_state_dir: /var/lib/calibre-web
+calibreweb_ytdlp_timestamp: "{{ calibreweb_state_dir }}/stamp-yt-dlp-update.timer"
+calibreweb_cache_dir: /var/cache/calibre-web
+
+# Shared by the systemd unit, the pdsm wrapper, and IIAB maintenance scripts.
+calibreweb_env_file: /etc/default/calibre-web
+
+# calibre-web.service.j2 puts this directory first in PATH, so Ghostscript runs
+# through the bubblewrap wrapper (and works with AppArmor on Ubuntu 26.04+).
+# It holds only the gs wrapper.
+calibreweb_gs_wrapper_dir: /usr/local/lib/calibre-web
+
+# calibre-web.service runs this as root before starting to create and own the
+# downloads folder.
+calibreweb_prestart_script: /usr/local/sbin/calibre-web-prestart
 
 # 2022-03-07: Calibre-Web will be reset to default settings if (re)installed
 # when /library/calibre-web/config/app.db doesn't exist:
 calibreweb_settings_database: app.db    # /library/calibre-web/config/app.db
 
-# UNUSED var as of 2022-03-07:
-# calibreweb_database: metadata.db    # /library/calibre-web/metadata.db
-
-# Files owned by:
-calibreweb_user: root
-
-# UNUSED vars, as of March 2019:
-# calibreweb_admin_user: Admin
-# calibreweb_admin_password: changeme
+# Calibre-Web runs as this unprivileged system user and group (NGINX only
+# forwards requests to port 8083; it does not read any of these files).
+calibreweb_user: calibreweb
+calibreweb_group: calibreweb
