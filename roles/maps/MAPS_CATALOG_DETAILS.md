@@ -40,19 +40,22 @@ Satellite imagery from s2maps or IIAB.  Maximum zoom level available is 13.
 
 ---
 
-## `maps_satellite_zoom: none`
-Disable satellite. There is no URL associated with this option because it doesn't download anything.
-
-NOTE: This will not necessarily delete any satellite files you have downloaded previously.
-
----
-
 ## `maps_satellite_zoom: 4-ci` (2.0 MB)
 FOR TESTING ONLY
 
 Super-low quality "s2maps" satellite, up to zoom level 4
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
+
+---
+
+## `maps_satellite_zoom: 6-iiab` (65.7 MB)
+Low quality "IIAB" satellite, up to zoom level 6
+
+NOTE: `maps_satellite_zoom: 6-iiab` has tiles that are twice as wide (and twice as tall) as it
+would be for `maps_satellite_zoom: 6`, making it equivalent (in resolution) to `maps_satellite_zoom: 7`.
+
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6 (Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))
 
 ---
 
@@ -69,38 +72,48 @@ Low quality "IIAB" satellite, up to zoom level 7
 NOTE: `maps_satellite_zoom: 7-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 7`,
 making it equivalent (in resolution) to `maps_satellite_zoom: 8`.
 
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite (Contains modified Copernicus Sentinel data 2025)
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 (Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))
 
 ---
 
 ## `maps_satellite_zoom: 9` (1.2 GB)
-Moderately high quality "s2maps" satellite, up to zoom level 9
+Medium quality "s2maps" satellite, up to zoom level 9
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 
 ---
 
 ## `maps_satellite_zoom: 9-iiab` (2.6 GB)
-Moderately high quality "IIAB" satellite, up to zoom level 9
+Medium quality "IIAB" satellite, up to zoom level 9
 
 NOTE: `maps_satellite_zoom: 9-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 9`,
 making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
 
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite (Contains modified Copernicus Sentinel data 2025)
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 (Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))
 
 ---
 
 ## `maps_satellite_zoom: 11` (22.3 GB)
-Pretty high quality "s2maps" satellite, up to zoom level 11
+Medium-high quality "s2maps" satellite, up to zoom level 11
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 
 ---
 
 ## `maps_satellite_zoom: 12` (85.7 GB)
-Pretty high quality "s2maps" satellite, up to zoom level 12
+Near-top quality "s2maps" satellite, up to zoom level 12
 
 "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): Sentinel-2 cloudless - https://s2maps.eu by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2023)" (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
+
+---
+
+## `maps_satellite_zoom: 12-iiab` (87.4 GB)
+Near-top quality "IIAB" satellite, up to zoom level 12
+
+NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
+making it equivalent (in resolution) to `maps_satellite_zoom: 13`.
+
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 (Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))
 
 ---
 
@@ -117,7 +130,7 @@ Highest available quality "IIAB" satellite, up to zoom level 13
 NOTE: `maps_satellite_zoom: 13-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 13`,
 making it equivalent (in resolution) to a hypothetical `maps_satellite_zoom: 14`.
 
-[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite (Contains modified Copernicus Sentinel data 2025)
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 (Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))
 
 ---
 

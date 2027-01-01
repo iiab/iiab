@@ -19,7 +19,7 @@ You need to decide (A) how much global vector detail... and (B) how much global 
 
 Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/local_vars.yml](https://wiki.iiab.io/go/FAQ#What_is_local_vars.yml_and_how_do_I_customize_it?) (do this before installing IIAB software!)
 
-1. If you want **~170 MB** = 85 MB vector (Lower detail, up to [zoom level](https://wiki.openstreetmap.org/wiki/Zoom_levels) 8 [users can overzoom to zoom 12], from [Natural Earth](https://www.naturalearthdata.com/) a.k.a. "nat-z8") + 85 MB satellite (up to zoom 7):
+1. If you want **~151 MB** = 85 MB vector (Lower detail, up to [zoom level](https://wiki.openstreetmap.org/wiki/Zoom_levels) 8 [users can overzoom to zoom 12], from [Natural Earth](https://www.naturalearthdata.com/) a.k.a. "nat-z8") + 66 MB satellite (up to zoom 6):
 
    ```
    osm_vector_maps_install: False
@@ -29,27 +29,27 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
    maps_enabled: True
 
    maps_vector_zoom: nat-z8
-   maps_satellite_zoom: 7
+   maps_satellite_zoom: 6-iiab
    ```
 
 ![Vector Natural Earth](README-assets/vector/vector-nat-z08.png)
 ![Satellite Zoom 7](README-assets/satellite/satellite-z07.png)
 
-2. Or if you want **~9.5 GB** = 8.3 GB vector (Higher detail, up to zoom 11 [users can overzoom to zoom 15], from OpenStreetMap) + 1.2 GB satellite (up to zoom 9), include:
+2. Or if you want **~10.9 GB** = 8.3 GB vector (Higher detail, up to zoom 11 [users can overzoom to zoom 15], from OpenStreetMap) + 2.6 GB satellite (up to zoom 9), include:
 
    ```
    maps_vector_zoom: 11
-   maps_satellite_zoom: 9
+   maps_satellite_zoom: 9-iiab
    ```
 
 ![Vector OSM Zoom 11](README-assets/vector/vector-osm-z11.png)
 ![Satellite Zoom 9](README-assets/satellite/satellite-z09.png)
 
-3. Or if you want **~160 GB** = 80 GB vector (Higher detail, up to zoom 14 [users can overzoom to zoom 18], including 3D buildings, from OpenStreetMap) + 80 GB satellite (up to zoom 12), include:
+3. Or if you want **~167 GB** = 80 GB vector (Higher detail, up to zoom 14 [users can overzoom to zoom 18], including 3D buildings, from OpenStreetMap) + 87 GB satellite (up to zoom 12), include:
 
    ```
    maps_vector_zoom: 14
-   maps_satellite_zoom: 12
+   maps_satellite_zoom: 12-iiab
    ```
 
 ![Vector OSM Full Zoom](README-assets/vector/vector-osm-z14.png)
@@ -57,13 +57,13 @@ Here are 3 examples below, to help you decide what you'll put in [/etc/iiab/loca
 
 See `vector` and `satellite` [here](https://github.com/iiab/iiab/blob/master/roles/maps/MAPS_CATALOG_DETAILS.md) for all valid values.
 
-*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).  To skip worldwide satellite imagery, set:*
+*NOTE: The satellite data is licensed "NonCommercial" under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) with the exception of IIAB Satellite zoom levels 0-6 which is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). To use this option and avoid the NonCommercial license on the worldwide map, use the following setting:*
 
   ```
-  maps_satellite_zoom: none
+  maps_satellite_zoom: 6-iiab
   ```
 
-*FYI [Full Quality Regions](#full-quality-regions) will still download and display satellite data.*  <!-- though it will not be visible in the UI. -->
+*FYI [Full Quality Regions](#full-quality-regions) will still download and display full quality satellite data, which again is licensed as NonCommercial.*
 
 ## How do I install 3D Terrain?
 
@@ -379,7 +379,7 @@ What I hope to be working on in the next few months
   * https://github.com/jacopofar/static-osm-indexer/?tab=readme-ov-file#licensing-anc-crediting (some pieces and inspiration taken from this project)
 * Tiles:
   * Maps.black tiles: See [here](https://maps.black/#data) and [here](https://maps.black/#licenses)
-  * IIAB Satellite tiles: [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/)
+  * IIAB Satellite tiles: zoom levels 0-6 are [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), zoom levels 7-13 are [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).  Made with [satmaps](https://github.com/chapmanjacobd/satmaps) from Copernicus Sentinel data 2025 (modified) and the [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29).
 * Tile processing:
   * https://github.com/protomaps/go-pmtiles
 * Other credits: https://github.com/iiab/iiab/blob/master/roles/www_base/files/html/html/credits.html

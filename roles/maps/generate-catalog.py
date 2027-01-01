@@ -10,12 +10,14 @@ os.chdir(os.path.dirname(__file__))
 #
 # Unlike just about everything else in this repository, `maps-catalog.json` is not used directly by the IIAB Maps installation process. Instead, it is made to requested by IIAB Maps _from Github_ during installation and map upgrades. This way, as soon as a map data update is made available, we can update `maps-catalog.json` on Github and it can be installed without upgrading the IIAB Maps software.
 
-iiab_map_host_url = "https://iiab.switnet.org/maps/2"
+switnet_map_host_url = "https://iiab.switnet.org/maps/2"
+iiab_io_map_host_url = "https://iiab.io/content"
 
 # "data dates" refer to how recent a certain type of data is
 
 maps_vector_data_date = "2026-11-01"
-maps_satellite_data_date = "2025-12-10"
+maps_s2maps_satellite_data_date = "2025-12-10"
+maps_iiab_satellite_data_date = "2026-07-25"
 maps_static_search_data_date = "2026-04-22"
 
 # `maps_slow_data_date` is for data that changes rarely if ever
@@ -27,8 +29,11 @@ CC_BY_NC_SA_MAPS_DOT_BLACK = """
 (see more [here](https://maps.black/#data) and [here](https://maps.black/#licenses))
 """.strip().replace("\n", " ")
 
-CC_BY_NC_SA_IIAB = "[CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite (Contains modified Copernicus Sentinel data 2025)"
+IIAB_SATELLITE_SOURCES = "(Contains modified Copernicus Sentinel data 2025.  Oceans: GEBCO Compilation Group (2025) [GEBCO 2025 Grid](https://doi.org/10.5285/37c52e96-24ea-67ce-e063-7086abc05f29))"
 
+CC_BY_NC_SA_IIAB_Z13 = f"[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6.  [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/): IIAB Satellite, zoom levels 7-13 {IIAB_SATELLITE_SOURCES}"
+
+CC_BY_IIAB_Z6 = f"[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): IIAB Satellite, zoom levels 0-6 {IIAB_SATELLITE_SOURCES}"
 
 # The order that makes sense for explanation in this file may not make as much
 # sense in the generated file. So here, we can reorder it before it gets generated.
@@ -97,13 +102,13 @@ vector_tiles = {
   """),
   "tiles": dict_with_order({
     14: {
-      "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z14.pmtiles",
+      "url": f"{switnet_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z14.pmtiles",
       "details": fix_multiline_spacing("""
         'high res' aka 'full quality' osm, including 3d buildings.
       """)
     },
     11: {
-      "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z11.pmtiles",
+      "url": f"{switnet_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z11.pmtiles",
       "details": fix_multiline_spacing("""
         'medium res' osm, up to zoom level 11
       """)
@@ -116,13 +121,13 @@ vector_tiles = {
     # and the naturalearth website say that crediting authors is unnecessary. It's not worth
     # the time to fix just for consistency.
     "nat-z8": {
-      "url": f"{iiab_map_host_url}/naturalearth-openmaptiles.{maps_slow_data_date}.z00-z08.pmtiles",
+      "url": f"{switnet_map_host_url}/naturalearth-openmaptiles.{maps_slow_data_date}.z00-z08.pmtiles",
       "details": fix_multiline_spacing("""
         'low res' - mostly borders, rivers, country names, large roads. (Uses Natural Earth instead of OpenStreetMap)
       """)
     },
     "1-ci": {
-      "url": f"{iiab_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z01.pmtiles",
+      "url": f"{switnet_map_host_url}/openstreetmap-openmaptiles.{maps_vector_data_date}.z00-z01.pmtiles",
       "details": fix_multiline_spacing("""
         FOR TESTING OR FALLBACK ONLY
 
@@ -140,69 +145,82 @@ satellite_tiles = {
   """),
   "tiles": dict_with_order({
     7: {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z07.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z07.pmtiles",
       "details": fix_multiline_spacing("""
         Low quality "s2maps" satellite, up to zoom level 7
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
+    "6-iiab": {
+      "url": f"{switnet_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z06.pmtiles",
+      "details": fix_multiline_spacing("""
+        Low quality "IIAB" satellite, up to zoom level 6
+
+        NOTE: `maps_satellite_zoom: 6-iiab` has tiles that are twice as wide (and twice as tall) as it
+        would be for `maps_satellite_zoom: 6`, making it equivalent (in resolution) to `maps_satellite_zoom: 7`.
+      """),
+      "license": CC_BY_IIAB_Z6,
+    },
     "7-iiab": {
-      "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z07.pmtiles",
+      "url": f"{iiab_io_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z07.pmtiles",
       "details": fix_multiline_spacing("""
         Low quality "IIAB" satellite, up to zoom level 7
 
         NOTE: `maps_satellite_zoom: 7-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 7`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 8`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
     9: {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z09.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z09.pmtiles",
       "details": fix_multiline_spacing("""
-        Moderately high quality "s2maps" satellite, up to zoom level 9
+        Medium quality "s2maps" satellite, up to zoom level 9
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
     "9-iiab": {
-      "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z09.pmtiles",
+      "url": f"{iiab_io_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z09.pmtiles",
       "details": fix_multiline_spacing("""
-        Moderately high quality "IIAB" satellite, up to zoom level 9
+        Medium quality "IIAB" satellite, up to zoom level 9
 
         NOTE: `maps_satellite_zoom: 9-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 9`,
         making it equivalent (in resolution) to `maps_satellite_zoom: 10`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
     11: {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z11.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z11.pmtiles",
       "details": fix_multiline_spacing("""
-        Pretty high quality "s2maps" satellite, up to zoom level 11
+        Medium-high quality "s2maps" satellite, up to zoom level 11
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
     12: {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z12.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z12.pmtiles",
       "details": fix_multiline_spacing("""
-        Pretty high quality "s2maps" satellite, up to zoom level 12
+        Near-top quality "s2maps" satellite, up to zoom level 12
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
     13: {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z13.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z13.pmtiles",
       "details": fix_multiline_spacing("""
         Highest available quality "s2maps" satellite, up to zoom level 13
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
-    "none": {
-      "details": fix_multiline_spacing("""
-        Disable satellite. There is no URL associated with this option because it doesn't download anything.
 
-        NOTE: This will not necessarily delete any satellite files you have downloaded previously.
-      """),
+    # DEPRECATED
+    "none": {
+      "hidden": True,
+      #"details": fix_multiline_spacing("""
+      #  Disable satellite. There is no URL associated with this option because it doesn't download anything.
+      #
+      #  NOTE: This will not necessarily delete any satellite files you have downloaded previously.
+      #"""),
     },
     "4-ci": {
-      "url": f"{iiab_map_host_url}/s2maps-sentinel2-2023.{maps_satellite_data_date}.z00-z04.pmtiles",
+      "url": f"{switnet_map_host_url}/s2maps-sentinel2-2023.{maps_s2maps_satellite_data_date}.z00-z04.pmtiles",
       "details": fix_multiline_spacing("""
         FOR TESTING ONLY
 
@@ -210,17 +228,27 @@ satellite_tiles = {
       """),
       "license": CC_BY_NC_SA_MAPS_DOT_BLACK,
     },
+    "12-iiab": {
+      "url": f"{switnet_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z12.pmtiles",
+      "details": fix_multiline_spacing("""
+        Near-top quality "IIAB" satellite, up to zoom level 12
+
+        NOTE: `maps_satellite_zoom: 12-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 12`,
+        making it equivalent (in resolution) to `maps_satellite_zoom: 13`.
+      """),
+      "license": CC_BY_NC_SA_IIAB_Z13,
+    },
     "13-iiab": {
-      "url": "https://iiab.io/content/iiab-sentinel2.2026-07-25.z00-z13.pmtiles",
+      "url": f"{iiab_io_map_host_url}/iiab-sentinel2.{maps_iiab_satellite_data_date}.z00-z13.pmtiles",
       "details": fix_multiline_spacing("""
         Highest available quality "IIAB" satellite, up to zoom level 13
 
         NOTE: `maps_satellite_zoom: 13-iiab` has tiles that are twice as wide (and twice as tall) as `maps_satellite_zoom: 13`,
         making it equivalent (in resolution) to a hypothetical `maps_satellite_zoom: 14`.
       """),
-      "license": CC_BY_NC_SA_IIAB,
+      "license": CC_BY_NC_SA_IIAB_Z13,
     },
-  }, ["none", "4-ci", 7, "7-iiab", 9, "9-iiab", 11, 12, 13, "13-iiab"]),
+  }, ["none", "4-ci", "6-iiab", 7, "7-iiab", 9, "9-iiab", 11, 12, "12-iiab", 13, "13-iiab"]),
 }
 
 terrain_tiles = {
@@ -231,29 +259,29 @@ terrain_tiles = {
   """),
   "tiles": dict_with_order({
     7: {
-      "url": f"{iiab_map_host_url}/terrarium.{maps_slow_data_date}.z00-z07.pmtiles",
+      "url": f"{switnet_map_host_url}/terrarium.{maps_slow_data_date}.z00-z07.pmtiles",
       "details": fix_multiline_spacing("""
         Low quality terrain, up to zoom level 7
       """),
     },
     8: {
-      "url": f"{iiab_map_host_url}/terrarium.{maps_slow_data_date}.z00-z08.pmtiles",
+      "url": f"{switnet_map_host_url}/terrarium.{maps_slow_data_date}.z00-z08.pmtiles",
       "details": fix_multiline_spacing("""
       """),
     },
     9: {
-      "url": f"{iiab_map_host_url}/terrarium.{maps_slow_data_date}.z00-z09.pmtiles",
+      "url": f"{switnet_map_host_url}/terrarium.{maps_slow_data_date}.z00-z09.pmtiles",
       "details": fix_multiline_spacing("""
       """),
     },
     10: {
-      "url": f"{iiab_map_host_url}/terrarium.{maps_slow_data_date}.z00-z10.pmtiles",
+      "url": f"{switnet_map_host_url}/terrarium.{maps_slow_data_date}.z00-z10.pmtiles",
       "details": fix_multiline_spacing("""
         (This is the highest quality that maps.black offers in pmtiles format.  They offer 11, 12, and 13 in squashfs format, but they are massive files.)
       """),
     },
     "0-none": {
-      "url": f"{iiab_map_host_url}/terrarium-none.pmtiles",
+      "url": f"{switnet_map_host_url}/terrarium-none.pmtiles",
       "details": fix_multiline_spacing("""
         A 'dummy' maxzoom=0 world map terrain file to fill a role that maps.black/maplibre needs if we have FQRs and the user enables terrain.
       """),
@@ -270,13 +298,13 @@ naturalearth6_tiles = {
   """),
   "tiles": dict_with_order({
     6: {
-      "url": f"{iiab_map_host_url}/naturalearth6-NE2_HR_SR_W_DR-WEBP.{maps_slow_data_date}.z00-z06.pmtiles",
+      "url": f"{switnet_map_host_url}/naturalearth6-NE2_HR_SR_W_DR-WEBP.{maps_slow_data_date}.z00-z06.pmtiles",
       "details": fix_multiline_spacing("""
         Normal, default value
       """),
     },
     "4-ci": {
-      "url": f"{iiab_map_host_url}/naturalearth6-NE2_HR_SR_W_DR-WEBP.{maps_slow_data_date}.z00-z04.pmtiles",
+      "url": f"{switnet_map_host_url}/naturalearth6-NE2_HR_SR_W_DR-WEBP.{maps_slow_data_date}.z00-z04.pmtiles",
       "details": fix_multiline_spacing("""
         FOR TESTING ONLY
       """),
@@ -292,14 +320,14 @@ static_search_data = {
   """),
   "tiles": dict_with_order({
     "pop-1k-cities": {
-      "url": f"{iiab_map_host_url}/static-search.{maps_static_search_data_date}.pop-1k-cities.tar.gz",
+      "url": f"{switnet_map_host_url}/static-search.{maps_static_search_data_date}.pop-1k-cities.tar.gz",
       "details": fix_multiline_spacing("""
         Cities-only static database
       """),
     },
 
     "pop-100k-cities": {
-      "url": f"{iiab_map_host_url}/static-search.{maps_static_search_data_date}.pop-100k-cities.tar.gz",
+      "url": f"{switnet_map_host_url}/static-search.{maps_static_search_data_date}.pop-100k-cities.tar.gz",
       "details": fix_multiline_spacing("""
         FOR TESTING ONLY
 
@@ -321,13 +349,13 @@ nominatim_data = {
   "tiles": dict_with_order({
     # TODO - Make a basic small whole-world map
     "basic": {
-      "url": f"{iiab_map_host_url}/nominatim.{maps_slow_data_date}.basic.sqlite",
+      "url": f"{switnet_map_host_url}/nominatim.{maps_slow_data_date}.basic.sqlite",
       "details": fix_multiline_spacing("""
         Basic nominatim database. (California admin+natural for now.)
       """),
     },
     "full": {
-      "url": f"{iiab_map_host_url}/nominatim.{maps_slow_data_date}.full.sqlite",
+      "url": f"{switnet_map_host_url}/nominatim.{maps_slow_data_date}.full.sqlite",
       "details": fix_multiline_spacing("""
         Full nominatim database
       """),
@@ -382,6 +410,8 @@ with open("MAPS_CATALOG_DETAILS.md", "w") as f:
     for map_type in catalog:
         f.write(f"# {catalog[map_type]['title']}\n{catalog[map_type]['details']}\n\n---\n\n")
         for zoom, file in catalog[map_type]["tiles"].items():
+            if file.get('hidden'):
+                continue
             file_size = f" ({file['size']})" if 'size' in file else ""
             f.write(f"## `{catalog[map_type]['setting_name']}: {zoom}`{file_size}\n{file['details']}\n\n")
             if 'license' in file:
